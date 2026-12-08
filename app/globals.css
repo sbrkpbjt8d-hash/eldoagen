@@ -1,5 +1,247 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+	color-scheme: light;
+}
+
+.dark {
+	color-scheme: dark;
+	--dark-page: #020617;
+	--dark-card: #0f172a;
+	--dark-inner: #1e293b;
+	--dark-raised: #334155;
+	--dark-border: #1e293b;
+	--dark-text: #f1f5f9;
+	--dark-label: #94a3b8;
+	--dark-muted: #64748b;
+}
+
+.dark body {
+	background-color: var(--dark-page);
+	color: #e2e8f0;
+}
+
+.dark body.bg-gray-100 {
+	background-color: var(--dark-page);
+}
+
+.dark :where(.bg-white):not([class*="dark:bg-"]) {
+	background-color: var(--dark-card);
+}
+
+.dark :where(.bg-gray-50, .bg-slate-50, .bg-gray-100, .bg-slate-100):not([class*="dark:bg-"]) {
+	background-color: var(--dark-inner);
+}
+
+.dark :where(.bg-gray-200, .bg-slate-200, .bg-gray-900):not([class*="dark:bg-"]) {
+	background-color: var(--dark-raised);
+}
+
+.dark :where(
+	.bg-red-50, .bg-red-100, .bg-rose-50, .bg-rose-100, .bg-pink-50, .bg-pink-100, .bg-fuchsia-50, .bg-fuchsia-100,
+	.bg-amber-50, .bg-amber-100, .bg-yellow-50, .bg-yellow-100, .bg-orange-50, .bg-orange-100, .bg-lime-50, .bg-lime-100,
+	.bg-green-50, .bg-green-100, .bg-emerald-50, .bg-emerald-100, .bg-teal-50, .bg-teal-100,
+	.bg-blue-50, .bg-blue-100, .bg-sky-50, .bg-sky-100, .bg-cyan-50, .bg-cyan-100, .bg-indigo-50, .bg-indigo-100,
+	.bg-violet-50, .bg-violet-100, .bg-purple-50, .bg-purple-100,
+	.bg-gray-50\/50, .bg-gray-50\/60, .bg-gray-50\/70, .bg-slate-50\/50,
+	.bg-blue-50\/80, .bg-blue-50\/60, .bg-blue-50\/40, .bg-blue-50\/30, .bg-amber-50\/60,
+	.bg-emerald-50\/60, .bg-teal-50\/50, .bg-rose-50\/50
+):not([class*="dark:bg-"]) {
+	background-color: var(--dark-inner);
+}
+
+.dark :where(
+	.border-gray-100, .border-gray-200, .border-gray-300, .border-slate-100, .border-slate-200, .border-slate-300,
+	.border-red-100, .border-red-200, .border-red-300, .border-red-400,
+	.border-rose-100, .border-rose-200, .border-rose-300, .border-rose-400,
+	.border-pink-100, .border-pink-200, .border-pink-300, .border-pink-400,
+	.border-amber-100, .border-amber-200, .border-amber-300, .border-amber-400,
+	.border-yellow-100, .border-yellow-200, .border-yellow-300, .border-yellow-400,
+	.border-orange-100, .border-orange-200, .border-orange-300, .border-orange-400,
+	.border-green-100, .border-green-200, .border-green-300, .border-green-400,
+	.border-emerald-100, .border-emerald-200, .border-emerald-300, .border-emerald-400,
+	.border-teal-100, .border-teal-200, .border-teal-300, .border-teal-400,
+	.border-blue-100, .border-blue-200, .border-blue-300, .border-blue-400,
+	.border-sky-100, .border-sky-200, .border-sky-300, .border-sky-400,
+	.border-cyan-100, .border-cyan-200, .border-cyan-300, .border-cyan-400,
+	.border-indigo-100, .border-indigo-200, .border-indigo-300, .border-indigo-400,
+	.border-violet-100, .border-violet-200, .border-violet-300, .border-violet-400,
+	.border-purple-100, .border-purple-200, .border-purple-300, .border-purple-400
+):not([class*="dark:border-"]) {
+	border-color: var(--dark-border);
+}
+
+.dark :where(.text-gray-900, .text-gray-800, .text-slate-950, .text-slate-900, .text-slate-800, .text-black):not([class*="dark:text-"]) {
+	color: var(--dark-text);
+}
+
+.dark :where(.text-gray-700, .text-gray-600, .text-slate-700, .text-slate-600):not([class*="dark:text-"]) {
+	color: var(--dark-label);
+}
+
+.dark :where(.text-gray-500, .text-slate-500, .text-gray-400, .text-slate-400):not([class*="dark:text-"]) {
+	color: var(--dark-muted);
+}
+
+.dark :where(
+	.text-red-600, .text-red-700, .text-red-800, .text-red-900, .text-red-950,
+	.text-rose-600, .text-rose-700, .text-rose-800, .text-rose-900, .text-rose-950,
+	.text-pink-600, .text-pink-700, .text-pink-800, .text-pink-900, .text-pink-950,
+	.text-fuchsia-600, .text-fuchsia-700, .text-fuchsia-800, .text-fuchsia-900, .text-fuchsia-950
+):not([class*="dark:text-"]) {
+	color: #fda4af;
+}
+
+.dark :where(
+	.text-amber-600, .text-amber-700, .text-amber-800, .text-amber-900, .text-amber-950,
+	.text-yellow-600, .text-yellow-700, .text-yellow-800, .text-yellow-900, .text-yellow-950,
+	.text-orange-600, .text-orange-700, .text-orange-800, .text-orange-900, .text-orange-950,
+	.text-lime-600, .text-lime-700, .text-lime-800, .text-lime-900, .text-lime-950
+):not([class*="dark:text-"]) {
+	color: #fcd34d;
+}
+
+.dark :where(
+	.text-green-600, .text-green-700, .text-green-800, .text-green-900, .text-green-950,
+	.text-emerald-600, .text-emerald-700, .text-emerald-800, .text-emerald-900, .text-emerald-950,
+	.text-teal-600, .text-teal-700, .text-teal-800, .text-teal-900, .text-teal-950
+):not([class*="dark:text-"]) {
+	color: #6ee7b7;
+}
+
+.dark :where(
+	.text-blue-600, .text-blue-700, .text-blue-800, .text-blue-900, .text-blue-950,
+	.text-sky-600, .text-sky-700, .text-sky-800, .text-sky-900, .text-sky-950,
+	.text-cyan-600, .text-cyan-700, .text-cyan-800, .text-cyan-900, .text-cyan-950,
+	.text-indigo-600, .text-indigo-700, .text-indigo-800, .text-indigo-900, .text-indigo-950,
+	.text-violet-600, .text-violet-700, .text-violet-800, .text-violet-900, .text-violet-950,
+	.text-purple-600, .text-purple-700, .text-purple-800, .text-purple-900, .text-purple-950
+):not([class*="dark:text-"]) {
+	color: #93c5fd;
+}
+
+.dark :where(
+	.bg-blue-500, .bg-blue-600, .bg-blue-700, .bg-sky-500, .bg-sky-600, .bg-sky-700,
+	.bg-cyan-500, .bg-cyan-600, .bg-cyan-700, .bg-indigo-500, .bg-indigo-600, .bg-indigo-700,
+	.bg-violet-500, .bg-violet-600, .bg-violet-700, .bg-purple-500, .bg-purple-600, .bg-purple-700
+):not([class*="dark:bg-"]) {
+	background-color: rgb(59 130 246 / 16%);
+	border-color: rgb(96 165 250 / 28%);
+	color: #bfdbfe;
+}
+
+.dark :where(
+	.bg-green-500, .bg-green-600, .bg-green-700, .bg-emerald-500, .bg-emerald-600, .bg-emerald-700,
+	.bg-teal-500, .bg-teal-600, .bg-teal-700
+):not([class*="dark:bg-"]) {
+	background-color: rgb(16 185 129 / 14%);
+	border-color: rgb(52 211 153 / 26%);
+	color: #a7f3d0;
+}
+
+.dark :where(
+	.bg-amber-500, .bg-amber-600, .bg-amber-700, .bg-yellow-500, .bg-yellow-600, .bg-yellow-700,
+	.bg-orange-500, .bg-orange-600, .bg-orange-700
+):not([class*="dark:bg-"]) {
+	background-color: rgb(245 158 11 / 14%);
+	border-color: rgb(251 191 36 / 26%);
+	color: #fde68a;
+}
+
+.dark :where(
+	.bg-red-500, .bg-red-600, .bg-red-700, .bg-rose-500, .bg-rose-600, .bg-rose-700
+):not([class*="dark:bg-"]) {
+	background-color: rgb(244 63 94 / 14%);
+	border-color: rgb(251 113 133 / 26%);
+	color: #fecdd3;
+}
+
+.dark :where(.bg-gray-900) {
+	color: #e2e8f0;
+}
+
+.dark :where(.hover\:bg-gray-50:hover, .hover\:bg-gray-100:hover, .hover\:bg-gray-200:hover) {
+	background-color: var(--dark-raised);
+}
+
+.dark :where(.hover\:bg-gray-50\/50:hover, .hover\:bg-gray-50\/60:hover) {
+	background-color: var(--dark-raised);
+}
+
+.dark :where(.hover\:bg-blue-700:hover, .hover\:bg-blue-800:hover, .hover\:bg-sky-700:hover, .hover\:bg-cyan-700:hover) {
+	background-color: rgb(59 130 246 / 26%);
+}
+
+.dark :where(.hover\:bg-green-700:hover, .hover\:bg-emerald-700:hover, .hover\:bg-teal-700:hover) {
+	background-color: rgb(16 185 129 / 24%);
+}
+
+.dark :where(.hover\:bg-amber-700:hover, .hover\:bg-yellow-700:hover, .hover\:bg-orange-700:hover) {
+	background-color: rgb(245 158 11 / 24%);
+}
+
+.dark :where(.hover\:bg-red-700:hover, .hover\:bg-rose-700:hover) {
+	background-color: rgb(244 63 94 / 24%);
+}
+
+.dark :where(.hover\:text-gray-700:hover, .hover\:text-slate-700:hover) {
+	color: #e2e8f0;
+}
+
+.dark input::placeholder,
+.dark textarea::placeholder {
+	color: var(--dark-muted);
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([class*="dark:text-"]),
+.dark select:not([class*="dark:text-"]),
+.dark textarea:not([class*="dark:text-"]) {
+	background-color: rgb(30 41 59 / 80%);
+	border-color: #334155;
+	color: #e2e8f0;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([class*="dark:text-"]):focus,
+.dark select:not([class*="dark:text-"]):focus,
+.dark textarea:not([class*="dark:text-"]):focus {
+	border-color: #64748b;
+}
+
+.dark .recharts-cartesian-grid line {
+	stroke: #334155;
+}
+
+.dark .recharts-cartesian-axis-line,
+.dark .recharts-cartesian-axis-tick-line {
+	stroke: #64748b;
+}
+
+.dark .recharts-cartesian-axis-tick-value,
+.dark .recharts-text.recharts-label {
+	fill: #94a3b8;
+}
+
+.dark .recharts-legend-item-text {
+	color: #cbd5e1 !important;
+}
+
+.dark .recharts-default-tooltip {
+	background-color: #0f172a !important;
+	border: 1px solid #334155 !important;
+	color: #e2e8f0 !important;
+	box-shadow: 0 12px 32px rgb(2 6 23 / 40%);
+}
+
+.dark .recharts-tooltip-label {
+	color: #f1f5f9 !important;
+}
+
+.dark .recharts-tooltip-item {
+	color: #cbd5e1 !important;
+}
+
 .print-only {
 	display: none;
 }

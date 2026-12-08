@@ -25,11 +25,11 @@ const formatPercent = (value) => `${Number(value || 0).toLocaleString('ar-EG', {
 
 function Metric({ label, value, detail, tone = 'slate' }) {
   const tones = {
-    slate: 'border-slate-200 bg-white text-slate-950',
-    teal: 'border-teal-200 bg-teal-50 text-teal-950',
-    amber: 'border-amber-200 bg-amber-50 text-amber-950',
-    rose: 'border-rose-200 bg-rose-50 text-rose-950',
-    blue: 'border-sky-200 bg-sky-50 text-sky-950',
+    slate: 'border-slate-200 bg-white text-slate-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100',
+    teal: 'border-teal-200 bg-teal-50 text-teal-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:border-r-emerald-500',
+    amber: 'border-amber-200 bg-amber-50 text-amber-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:border-r-amber-500',
+    rose: 'border-rose-200 bg-rose-50 text-rose-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:border-r-rose-500',
+    blue: 'border-sky-200 bg-sky-50 text-sky-950 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100 dark:border-r-blue-500',
   };
 
   return (

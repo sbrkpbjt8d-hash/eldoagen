@@ -860,19 +860,19 @@ export default function ProductsPage() {
                     )}
 
                     <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="bg-blue-50/60 border border-blue-100 p-2 rounded-xl">
-                        <span className="text-[10px] text-blue-600 block">سعر البيع الآجل</span>
-                        <span className="font-bold text-blue-700 text-xs sm:text-sm">{sellingPriceVal.toFixed(1)} ج.م</span>
-                        <span className="mt-1 block text-[10px] text-emerald-700">كاش: {cashPriceVal.toFixed(1)} ج.م</span>
+                      <div className="bg-blue-50/60 border border-blue-100 p-2 rounded-xl dark:bg-slate-800/80 dark:border-slate-700">
+                        <span className="text-[10px] text-blue-600 dark:text-slate-400 block">سعر البيع الآجل</span>
+                        <span className="font-bold text-blue-700 dark:text-blue-300 text-xs sm:text-sm tabular-nums">{sellingPriceVal.toFixed(1)} ج.م</span>
+                        <span className="mt-1 block text-[10px] text-slate-500 tabular-nums">كاش: {cashPriceVal.toFixed(1)} ج.م</span>
                       </div>
-                      <div className="bg-amber-50/60 border border-amber-100 p-2 rounded-xl">
-                        <span className="text-[10px] text-amber-700 block">التكلفة</span>
-                        <span className="font-bold text-amber-700 text-xs sm:text-sm">{totalCost.toFixed(1)} ج.م</span>
-                        <span className="text-[9px] text-gray-500 block">منها أخرى: {otherCostVal.toFixed(1)} ج.م</span>
+                      <div className="bg-amber-50/60 border border-amber-100 p-2 rounded-xl dark:bg-slate-800/80 dark:border-slate-700">
+                        <span className="text-[10px] text-amber-700 dark:text-slate-400 block">التكلفة</span>
+                        <span className="font-bold text-amber-700 dark:text-amber-300 text-xs sm:text-sm tabular-nums">{totalCost.toFixed(1)} ج.م</span>
+                        <span className="text-[9px] text-gray-500 dark:text-slate-500 block tabular-nums">منها أخرى: {otherCostVal.toFixed(1)} ج.م</span>
                       </div>
-                      <div className="bg-emerald-50/60 border border-emerald-100 p-2 rounded-xl">
-                        <span className="text-[10px] text-emerald-700 block">الربح</span>
-                        <span className="font-bold text-emerald-700 text-xs sm:text-sm">{profit.toFixed(1)} ج.م</span>
+                      <div className="bg-emerald-50/60 border border-emerald-100 p-2 rounded-xl dark:bg-slate-800/80 dark:border-slate-700">
+                        <span className="text-[10px] text-emerald-700 dark:text-slate-400 block">الربح</span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-300 text-xs sm:text-sm tabular-nums">{profit.toFixed(1)} ج.م</span>
                       </div>
                     </div>
 

@@ -691,16 +691,8 @@ const deleteInvoiceMutation = useMutation({
     for (const prod of selectedProducts) {
       if (prod.itemType === 'material') {
         const material = materials.find((item) => item.id === prod.materialId);
-        const availableStock = Number(material?.stock ?? material?.quantity ?? 0);
-        let adjustedStock = availableStock;
-
-        if (editingInvoiceId && oldInvoiceItems.length > 0) {
-          const oldMaterial = oldInvoiceItems.find((item) => item.itemType === 'material' && item.materialId === prod.materialId);
-          adjustedStock += Number(oldMaterial?.qty || 0);
-        }
-
-        if (!material || adjustedStock < Number(prod.qty || 0)) {
-          showToast(`⚠️ الخامة "${prod.name}" غير متوفرة بالكمية المطلوبة! (المتوفر: ${adjustedStock}، المطلوب: ${prod.qty})`, 'error');
+        if (!material) {
+          showToast(`⚠️ الخامة "${prod.name}" غير موجودة في المخزون.`, 'error');
           return;
         }
         continue;
@@ -1368,7 +1360,7 @@ const deleteInvoiceMutation = useMutation({
                     <tr key={inv.id} className="hover:bg-gray-50/50 transition">
                       <td className="p-3 font-bold text-gray-800">{inv.invoice_number || inv.id.slice(-6)}</td>
                       <td className="p-3 text-gray-700">{inv.customer_name}</td>
-                      <td className="p-3 font-bold" style={{ color: previousBalance > 0 ? '#dc2626' : '#059669' }}>
+                      <td className={`p-3 font-bold ${previousBalance > 0 ? 'text-red-600 dark:text-red-300' : 'text-emerald-600 dark:text-emerald-300'}`}>
                         {previousBalance > 0 ? '💳 ' + previousBalance.toLocaleString() + ' جنيه' : 'نظيف'}
                       </td>
                       <td className="p-3 font-bold text-amber-700">{totalDebt.toLocaleString()} جنيه</td>

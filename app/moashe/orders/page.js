@@ -432,15 +432,15 @@ export default function ProductionOrdersPage() {
             </div>
 
             {selectedProduct && currentRecipe.length > 0 && (
-              <div className="bg-gray-50 p-3 rounded-xl border border-gray-200 space-y-3">
+              <div className="bg-gray-50 p-3 rounded-xl border border-gray-200 space-y-3 dark:bg-slate-800/80 dark:border-slate-700">
                 <div className="flex justify-between items-center text-xs border-b pb-2">
-                  <span className="font-bold text-gray-700">إجمالي التكلفة المتوقعة:</span>
-                  <span className="font-black text-emerald-600 text-sm">
+                  <span className="font-bold text-gray-700 dark:text-slate-400">إجمالي التكلفة المتوقعة:</span>
+                  <span className="font-black text-emerald-600 dark:text-emerald-300 text-sm tabular-nums">
                     {calculatedTotalCost === null ? 'غير متاح: توجد خامة غير مسجلة' : `${calculatedTotalCost.toLocaleString()} ج.م`}
                   </span>
                 </div>
 
-                <span className="text-xs font-bold text-gray-700 block">📦 تفاصيل الخامات التي سيتم خصمها:</span>
+                <span className="text-xs font-bold text-gray-700 dark:text-slate-400 block">📦 تفاصيل الخامات التي سيتم خصمها:</span>
                 <div className="max-h-48 overflow-y-auto space-y-1">
                   {currentRecipe.map((item, idx) => {
                     const matId = item.raw_material_id || item.material_id;
@@ -451,17 +451,17 @@ export default function ProductionOrdersPage() {
                     const shortage = Math.max(0, totalNeeded - available);
 
                     return (
-                      <div key={idx} className="flex justify-between items-center text-xs bg-white p-2 rounded border">
-                        <span className={`font-bold ${matInfo ? 'text-gray-800' : 'text-red-700'}`}>
+                      <div key={idx} className="flex justify-between items-center text-xs bg-white p-2 rounded border dark:bg-slate-900 dark:border-slate-800">
+                        <span className={`font-bold ${matInfo ? 'text-gray-800 dark:text-slate-100' : 'text-red-700 dark:text-red-300'}`}>
                           {matInfo?.name || `خامة غير مسجلة (معرّف: ${matId || 'غير موجود'})`}
                         </span>
                         <div className="flex items-center gap-2">
-                          <span className={`font-bold ${shortage === 0 ? 'text-emerald-600' : 'text-amber-700'}`}>
+                          <span className={`font-bold tabular-nums ${shortage === 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
                             المطلوب: {totalNeeded}
                           </span>
-                          <span className="text-gray-400 text-[10px]">(المخزن: {available})</span>
+                          <span className="text-gray-400 text-[10px] tabular-nums">(المخزن: {available})</span>
                           {shortage > 0 && (
-                            <span className="font-bold text-amber-700 text-[10px]">(عجز: {formatQuantity(shortage)})</span>
+                            <span className="font-bold text-amber-700 dark:text-amber-300 text-[10px] tabular-nums">(عجز: {formatQuantity(shortage)})</span>
                           )}
                         </div>
                       </div>
@@ -487,15 +487,15 @@ export default function ProductionOrdersPage() {
               <h2 className="text-lg font-bold text-gray-800">📋 سجل أوامر التصنيع</h2>
               
               {/* بطاقة عرض إجمالي الكمية المصنعة */}
-              <div className="bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-xl text-xs flex items-center gap-2">
-                <span className="text-emerald-700 font-bold">إجمالي الكمية:</span>
-                <span className="font-black text-emerald-800 text-sm">{totalProducedQty.toLocaleString()} طن</span>
+              <div className="bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-xl text-xs flex items-center gap-2 dark:bg-slate-800/80 dark:border-slate-700">
+                <span className="text-emerald-700 dark:text-slate-400 font-bold">إجمالي الكمية:</span>
+                <span className="font-black text-emerald-800 dark:text-emerald-300 text-sm tabular-nums">{totalProducedQty.toLocaleString()} طن</span>
               </div>
 
               {/* بطاقة عرض يومية العمال الجديدة */}
-              <div className="bg-amber-50 border border-amber-200 px-3 py-1 rounded-xl text-xs flex items-center gap-2">
-                <span className="text-amber-700 font-bold">👷 يومية العمال:</span>
-                <span className="font-black text-amber-800 text-sm">{Math.round(workerDailyPay).toLocaleString()} ج.م</span>
+              <div className="bg-amber-50 border border-amber-200 px-3 py-1 rounded-xl text-xs flex items-center gap-2 dark:bg-slate-800/80 dark:border-slate-700">
+                <span className="text-amber-700 dark:text-slate-400 font-bold">👷 يومية العمال:</span>
+                <span className="font-black text-amber-800 dark:text-amber-300 text-sm tabular-nums">{Math.round(workerDailyPay).toLocaleString()} ج.م</span>
               </div>
             </div>
 

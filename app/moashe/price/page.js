@@ -127,18 +127,18 @@ export default function EditableFeedPrices() {
 
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-[#2b261f] flex items-center justify-center text-amber-300 font-bold" dir="rtl">
+      <div className="min-h-screen flex items-center justify-center bg-gray-50 font-bold text-amber-700 dark:bg-slate-950 dark:text-amber-300" dir="rtl">
         جاري تحميل الأسعار...
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#2b261f] p-2 sm:p-4 text-white font-sans" dir="rtl">
-      <div className="max-w-3xl mx-auto border-2 border-[#5c4e3a] bg-[#26221c] p-2 shadow-2xl relative">
+    <div className="min-h-screen bg-gray-50 p-2 sm:p-4 font-sans text-gray-900 dark:bg-slate-950 dark:text-slate-100" dir="rtl">
+      <div className="relative mx-auto max-w-3xl border-2 border-gray-200 bg-white p-2 shadow-2xl dark:border-slate-700 dark:bg-slate-900">
         
         {feedback.text && (
-          <div className={`p-2 mb-2 rounded text-xs font-bold text-center ${feedback.type === 'error' ? 'bg-red-900/50 text-red-200' : 'bg-green-900/50 text-green-200'}`}>
+          <div className={`mb-2 rounded p-2 text-center text-xs font-bold ${feedback.type === 'error' ? 'bg-red-50 text-red-700 dark:bg-slate-800 dark:text-red-200' : 'bg-green-50 text-green-700 dark:bg-slate-800 dark:text-green-200'}`}>
             {feedback.text}
           </div>
         )}
@@ -147,7 +147,7 @@ export default function EditableFeedPrices() {
           {isEditing && (
             <button
               onClick={toggleSelectAll}
-              className="px-2 py-1 bg-stone-700 hover:bg-stone-600 rounded text-xs text-amber-200 font-bold"
+              className="rounded bg-gray-100 px-2 py-1 text-xs font-bold text-gray-700 hover:bg-gray-200 dark:bg-slate-700 dark:text-amber-200 dark:hover:bg-slate-600"
             >
               {selectedIds.length === feedItems.length ? 'إلغاء تحديد الكل' : 'تحديد الكل'} ({selectedIds.length})
             </button>
@@ -170,15 +170,15 @@ export default function EditableFeedPrices() {
         </div>
 
         {isEditing && selectedIds.length > 0 && (
-          <div className="bg-[#332b21] border border-amber-500/40 p-2.5 mb-3 rounded shadow-md">
-            <div className="text-xs text-amber-300 font-bold mb-2">
+          <div className="mb-3 rounded border border-amber-200 bg-amber-50 p-2.5 shadow-md dark:border-slate-700 dark:bg-slate-800">
+            <div className="mb-2 text-xs font-bold text-amber-800 dark:text-amber-300">
               تعديل مجمع لـ ({selectedIds.length}) عناصر محددة:
             </div>
             <div className="flex flex-wrap gap-2 items-center">
               <select
                 value={bulkMode}
                 onChange={(e) => setBulkMode(e.target.value)}
-                className="bg-[#1c1914] text-white text-xs border border-amber-500/50 rounded p-1.5 focus:outline-none"
+                className="rounded border border-gray-300 bg-white p-1.5 text-xs text-gray-900 focus:outline-none dark:border-slate-600 dark:bg-slate-800/80 dark:text-slate-100"
               >
                 <option value="add">إضافة مبلغ ثابت (+)</option>
                 <option value="sub">خصم مبلغ ثابت (-)</option>
@@ -191,7 +191,7 @@ export default function EditableFeedPrices() {
                 placeholder={bulkMode === 'percent' ? 'النسبة مثلاً 5 أو -5' : 'القيمة'}
                 value={bulkValue}
                 onChange={(e) => setBulkValue(e.target.value)}
-                className="bg-[#1c1914] text-amber-300 text-xs border border-amber-500/50 rounded p-1.5 w-28 text-center focus:outline-none"
+                className="w-28 rounded border border-gray-300 bg-white p-1.5 text-center text-xs text-amber-700 focus:outline-none dark:border-slate-600 dark:bg-slate-800/80 dark:text-amber-300"
               />
 
               <button
@@ -206,40 +206,40 @@ export default function EditableFeedPrices() {
         )}
 
         {/* البانر العلوي */}
-        <div className="bg-gradient-to-b from-[#3b3328] to-[#1c1914] border border-[#736148] p-3 mb-2 rounded-sm flex items-center justify-between">
+        <div className="mb-2 flex items-center justify-between rounded-sm border border-amber-200 bg-gradient-to-b from-amber-50 to-white p-3 dark:border-slate-700 dark:from-slate-800 dark:to-slate-900">
           <div className="text-center flex-1">
-            <span className="text-[#ffcc00] font-black text-lg block tracking-wider drop-shadow">
+            <span className="block text-lg font-black tracking-wider text-amber-700 drop-shadow dark:text-amber-300">
               الزعـيـم
             </span>
-            <span className="text-[#f3e5ab] font-bold text-xs sm:text-sm">
+            <span className="text-xs font-bold text-gray-700 dark:text-slate-300 sm:text-sm">
               قائمة أصناف أعلاف الزعيم علماً بأن الأسعار الآتية بالقائمة أرض المصنع وليس وصال
             </span>
           </div>
         </div>
 
         {/* أعلاف الدواجن */}
-        <div className="bg-[#3b3328] border border-[#6b583f] text-[#f3e5ab] font-bold text-base sm:text-xl py-2 px-3 mb-0 flex items-center justify-between">
+        <div className="mb-0 flex items-center justify-between border border-amber-200 bg-amber-100 px-3 py-2 text-base font-bold text-gray-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 sm:text-xl">
           <div className="flex items-center gap-2">
             <span className="text-xl">🐔</span>
             <span>اعلاف الدواجن</span>
           </div>
-          <span className="text-xs text-[#ffcc00] font-black tracking-wide">أعلاف الزعيم</span>
+          <span className="text-xs font-black tracking-wide text-amber-700 dark:text-amber-300">أعلاف الزعيم</span>
         </div>
         
-        <table className="w-full text-center border-collapse border border-[#5c4e3a] bg-[#1f1c18] mb-4">
+        <table className="mb-4 w-full border-collapse border border-gray-300 bg-white text-center dark:border-slate-700 dark:bg-slate-900">
           <thead>
-            <tr className="bg-[#332b21] text-[#e6d39c] font-bold text-xs sm:text-sm">
-              {isEditing && <th className="border border-[#5c4e3a] py-2 px-1 w-[8%]">تحديد</th>}
-              <th className={`border border-[#5c4e3a] py-2 px-2 ${isEditing ? 'w-[25%]' : 'w-[30%]'}`}>سعر الطن</th>
-              <th className="border border-[#5c4e3a] py-2 px-2 w-[35%]">التعبئة</th>
-              <th className="border border-[#5c4e3a] py-2 px-2 w-[35%]">اسم الصنف</th>
+            <tr className="bg-gray-100 text-xs font-bold text-gray-700 dark:bg-slate-800 dark:text-slate-200 sm:text-sm">
+              {isEditing && <th className="w-[8%] border border-gray-300 px-1 py-2 dark:border-slate-700">تحديد</th>}
+              <th className={`border border-gray-300 px-2 py-2 dark:border-slate-700 ${isEditing ? 'w-[25%]' : 'w-[30%]'}`}>سعر الطن</th>
+              <th className="w-[35%] border border-gray-300 px-2 py-2 dark:border-slate-700">التعبئة</th>
+              <th className="w-[35%] border border-gray-300 px-2 py-2 dark:border-slate-700">اسم الصنف</th>
             </tr>
           </thead>
           <tbody>
             {poultryData.map((item) => (
-              <tr key={item.id} className={selectedIds.includes(item.id) ? 'bg-[#3a3020]' : ''}>
+              <tr key={item.id} className={selectedIds.includes(item.id) ? 'bg-amber-50 dark:bg-slate-800/80' : 'hover:bg-gray-50 dark:hover:bg-slate-800'}>
                 {isEditing && (
-                  <td className="border border-[#5c4e3a] py-1.5 px-1 bg-[#29241e] text-center">
+                  <td className="border border-gray-300 bg-gray-50 px-1 py-1.5 text-center dark:border-slate-700 dark:bg-slate-800">
                     <input
                       type="checkbox"
                       checked={selectedIds.includes(item.id)}
@@ -248,22 +248,22 @@ export default function EditableFeedPrices() {
                     />
                   </td>
                 )}
-                <td className="border border-[#5c4e3a] py-1.5 px-2 font-bold text-sm sm:text-base text-white bg-[#29241e]">
+                <td className="border border-gray-300 bg-gray-50 px-2 py-1.5 text-sm font-bold text-gray-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 sm:text-base">
                   {isEditing ? (
                     <input
                       type="number"
                       defaultValue={item.price}
                       onBlur={(e) => updatePriceMutation.mutate({ id: item.id, price: e.target.value })}
-                      className="w-full bg-[#1c1914] text-amber-300 text-center border border-amber-500/50 rounded py-0.5 px-1 focus:outline-none"
+                      className="w-full rounded border border-gray-300 bg-white px-1 py-0.5 text-center text-amber-700 focus:outline-none dark:border-slate-600 dark:bg-slate-800/80 dark:text-amber-300"
                     />
                   ) : (
                     formatPrice(item.price)
                   )}
                 </td>
-                <td className="border border-[#5c4e3a] py-1.5 px-2 text-[#e0d0b0] text-xs sm:text-sm">
+                <td className="border border-gray-300 px-2 py-1.5 text-xs text-gray-600 dark:border-slate-700 dark:text-slate-300 sm:text-sm">
                   {item.weight}
                 </td>
-                <td className="border border-[#5c4e3a] py-1.5 px-2 font-bold text-white text-xs sm:text-sm">
+                <td className="border border-gray-300 px-2 py-1.5 text-xs font-bold text-gray-900 dark:border-slate-700 dark:text-slate-100 sm:text-sm">
                   {item.name}
                 </td>
               </tr>
@@ -272,28 +272,28 @@ export default function EditableFeedPrices() {
         </table>
 
         {/* أعلاف المواشي */}
-        <div className="bg-[#3b3328] border border-[#6b583f] text-[#f3e5ab] font-bold text-base sm:text-xl py-2 px-3 mb-0 flex items-center justify-between">
+        <div className="mb-0 flex items-center justify-between border border-amber-200 bg-amber-100 px-3 py-2 text-base font-bold text-gray-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 sm:text-xl">
           <div className="flex items-center gap-2">
             <span className="text-xl">🐂</span>
             <span>اعلاف المواشي</span>
           </div>
-          <span className="text-xs text-[#ffcc00] font-black tracking-wide">أعلاف الزعيم</span>
+          <span className="text-xs font-black tracking-wide text-amber-700 dark:text-amber-300">أعلاف الزعيم</span>
         </div>
         
-        <table className="w-full text-center border-collapse border border-[#5c4e3a] bg-[#1f1c18] mb-3">
+        <table className="mb-3 w-full border-collapse border border-gray-300 bg-white text-center dark:border-slate-700 dark:bg-slate-900">
           <thead>
-            <tr className="bg-[#332b21] text-[#e6d39c] font-bold text-xs sm:text-sm">
-              {isEditing && <th className="border border-[#5c4e3a] py-2 px-1 w-[8%]">تحديد</th>}
-              <th className={`border border-[#5c4e3a] py-2 px-2 ${isEditing ? 'w-[25%]' : 'w-[30%]'}`}>سعر الطن</th>
-              <th className="border border-[#5c4e3a] py-2 px-2 w-[35%]">التعبئة</th>
-              <th className="border border-[#5c4e3a] py-2 px-2 w-[35%]">اسم الصنف</th>
+            <tr className="bg-gray-100 text-xs font-bold text-gray-700 dark:bg-slate-800 dark:text-slate-200 sm:text-sm">
+              {isEditing && <th className="w-[8%] border border-gray-300 px-1 py-2 dark:border-slate-700">تحديد</th>}
+              <th className={`border border-gray-300 px-2 py-2 dark:border-slate-700 ${isEditing ? 'w-[25%]' : 'w-[30%]'}`}>سعر الطن</th>
+              <th className="w-[35%] border border-gray-300 px-2 py-2 dark:border-slate-700">التعبئة</th>
+              <th className="w-[35%] border border-gray-300 px-2 py-2 dark:border-slate-700">اسم الصنف</th>
             </tr>
           </thead>
           <tbody>
             {livestockData.map((item) => (
-              <tr key={item.id} className={selectedIds.includes(item.id) ? 'bg-[#3a3020]' : ''}>
+              <tr key={item.id} className={selectedIds.includes(item.id) ? 'bg-amber-50 dark:bg-slate-800/80' : 'hover:bg-gray-50 dark:hover:bg-slate-800'}>
                 {isEditing && (
-                  <td className="border border-[#5c4e3a] py-1.5 px-1 bg-[#29241e] text-center">
+                  <td className="border border-gray-300 bg-gray-50 px-1 py-1.5 text-center dark:border-slate-700 dark:bg-slate-800">
                     <input
                       type="checkbox"
                       checked={selectedIds.includes(item.id)}
@@ -302,22 +302,22 @@ export default function EditableFeedPrices() {
                     />
                   </td>
                 )}
-                <td className="border border-[#5c4e3a] py-1.5 px-2 font-bold text-sm sm:text-base text-[#ff6b6b] bg-[#29241e]">
+                <td className="border border-gray-300 bg-gray-50 px-2 py-1.5 text-sm font-bold text-red-600 dark:border-slate-700 dark:bg-slate-800 dark:text-red-300 sm:text-base">
                   {isEditing ? (
                     <input
                       type="number"
                       defaultValue={item.price}
                       onBlur={(e) => updatePriceMutation.mutate({ id: item.id, price: e.target.value })}
-                      className="w-full bg-[#1c1914] text-amber-300 text-center border border-amber-500/50 rounded py-0.5 px-1 focus:outline-none"
+                      className="w-full rounded border border-gray-300 bg-white px-1 py-0.5 text-center text-amber-700 focus:outline-none dark:border-slate-600 dark:bg-slate-800/80 dark:text-amber-300"
                     />
                   ) : (
                     formatPrice(item.price)
                   )}
                 </td>
-                <td className="border border-[#5c4e3a] py-1.5 px-2 text-[#e0d0b0] text-xs sm:text-sm">
+                <td className="border border-gray-300 px-2 py-1.5 text-xs text-gray-600 dark:border-slate-700 dark:text-slate-300 sm:text-sm">
                   {item.weight}
                 </td>
-                <td className="border border-[#5c4e3a] py-1.5 px-2 font-bold text-white text-xs sm:text-sm">
+                <td className="border border-gray-300 px-2 py-1.5 text-xs font-bold text-gray-900 dark:border-slate-700 dark:text-slate-100 sm:text-sm">
                   {item.name}
                 </td>
               </tr>
@@ -326,7 +326,7 @@ export default function EditableFeedPrices() {
         </table>
 
         {/* التذييل */}
-        <div className="bg-gradient-to-b from-[#3b3328] to-[#1c1914] border border-[#736148] text-[#f3e5ab] text-center font-bold text-xs sm:text-sm p-2 rounded-sm">
+        <div className="rounded-sm border border-amber-200 bg-gradient-to-b from-amber-50 to-white p-2 text-center text-xs font-bold text-gray-700 dark:border-slate-700 dark:from-slate-800 dark:to-slate-900 dark:text-slate-300 sm:text-sm">
           الاسعار مقيدة بوقت التنفيذ وليس الطلب ... ادارة المبيعات ت/ ٠١٠٢٤٧٣٣٣٦٨
         </div>
 

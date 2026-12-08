@@ -4,8 +4,9 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { pb } from '../lib/pocketbase';
 import { isFactoryAdmin } from '../lib/deleted-records';
+import ThemeToggle from './ThemeToggle';
 
-const otherPageRoutes = ['/re', '/moashe/analytics', '/moashe/manadeb', '/moashe/spend-authorizations', '/moashe/deleted', '/SystemLogsPage'];
+const otherPageRoutes = ['/re', '/moashe/analytics',  '/moashe/manadeb', '/moashe/spend-authorizations', '/moashe/deleted', '/SystemLogsPage'];
 const REPORT_ACCESS_PASSWORD = '01234';
 const protectedPageLabels = {
   '/re': 'التقارير',
@@ -71,9 +72,15 @@ export default function Sidebar() {
     setIsReportPasswordOpen(true);
   };
   
-  const navLinkClass = href => `flex items-center rounded-xl border px-3 py-2.5 text-sm font-bold transition-all duration-200 ${pathname === href ? (isPoultryPath ? 'border-emerald-400/30 bg-gradient-to-r from-emerald-500 to-emerald-600 text-white shadow-lg shadow-emerald-950/30' : 'border-blue-400/30 bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-lg shadow-blue-950/30') : 'border-transparent text-slate-300 hover:border-slate-600 hover:bg-slate-800/80 hover:text-white'}`;
+  const navLinkClass = href => `flex items-center rounded-xl border px-3 py-2.5 text-sm font-bold transition-all duration-200 ${pathname === href ? (isPoultryPath ? 'border-emerald-400/30 bg-gradient-to-r from-emerald-500 to-emerald-600 text-white shadow-lg shadow-emerald-950/30 dark:border-slate-700 dark:bg-none dark:bg-slate-800 dark:text-emerald-200 dark:shadow-none' : 'border-blue-400/30 bg-gradient-to-r from-blue-500 to-cyan-500 text-white shadow-lg shadow-blue-950/30 dark:border-slate-700 dark:bg-none dark:bg-slate-800 dark:text-blue-200 dark:shadow-none') : 'border-transparent text-slate-300 hover:border-slate-600 hover:bg-slate-800/80 hover:text-white'}`;
 
-  if (pathname === '/' || pathname === '/login') return null;
+  if (pathname === '/' || pathname === '/login') {
+    return (
+      <div className="fixed bottom-4 left-4 z-[60]">
+        <ThemeToggle compact />
+      </div>
+    );
+  }
 
   return (
     <>
@@ -86,6 +93,9 @@ export default function Sidebar() {
         >
           <span className="text-xl">{isMobileOpen ? '✕' : '☰'}</span>
         </button>
+      </div>
+      <div className="fixed left-3 top-3 z-50 md:hidden">
+        <ThemeToggle compact />
       </div>
 
       {/* خلفية سوداء شفافة عند فتح القائمة في الموبايل */}
@@ -107,6 +117,7 @@ export default function Sidebar() {
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]" />
               النظام يعمل
             </div>
+            <ThemeToggle />
             {/* زر إغلاق صغير للموبايل جوه السايدبار */}
             <button 
               onClick={() => setIsMobileOpen(false)}
@@ -184,6 +195,7 @@ export default function Sidebar() {
                       onClick={(event) => requestProtectedPage(event, '/moashe/analytics')}
                       className={navLinkClass('/moashe/analytics')}
                     >تحليلات المصنع</Link>
+                 
                     <Link href="/moashe/manadeb" className={navLinkClass('/moashe/manadeb')}>المناديب</Link>
                     <Link href="/moashe/spend-authorizations" className={navLinkClass('/moashe/spend-authorizations')}>إذن الصرف</Link>
                     {isFactoryAdmin() && (
