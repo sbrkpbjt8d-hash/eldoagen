@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
@@ -23,6 +23,7 @@ export default function ClientsPage() {
   const [payDestination, setPayDestination] = useState('treasury');
   const [payBankId, setPayBankId] = useState('');
   const [payNotes, setPayNotes] = useState('');
+  const paymentSubmitLock = useRef(false);
 
   // نافذة تسوية الحساب
   const [settlementModal, setSettlementModal] = useState({ isOpen: false, client: null });
@@ -275,9 +276,11 @@ const combinedStatement = [...statementWithBalance].reverse();
       const paymentAgent = salesAgents.find((agent) => agent.id === paymentAgentId);
       if (!paymentAgentId) throw new Error('العميل ليس له مندوب محدد بعد');
 
+      const bank = destination === 'banks' ? banks.find((item) => item.id === payBankId) : null;
       if (destination === 'banks' && !payBankId) {
         throw new Error('اختر البنك الذي تم استلام التحصيل عليه');
       }
+      if (destination === 'banks' && !bank) throw new Error('البنك المختار غير موجود');
 
       await pb.collection('clientsmoashe').update(client.id, {
         balance: newClientBalance,
@@ -307,8 +310,6 @@ const combinedStatement = [...statementWithBalance].reverse();
           await pb.collection('treasury').create({ balance: roundMoney(newTreasuryBalance), opening_balance: 0 });
         }
       } else {
-        const bank = banks.find(item => item.id === payBankId);
-        if (!bank) throw new Error('البنك المختار غير موجود');
         await pb.collection('banks').update(bank.id, {
           balance: roundMoney(Number(bank.balance || 0) + numericAmount),
         });
@@ -319,15 +320,13 @@ const combinedStatement = [...statementWithBalance].reverse();
       await queryClient.invalidateQueries({ queryKey: ['treasury'] });
       await queryClient.invalidateQueries({ queryKey: ['client_transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['all_client_transactions_summary'] });
+      await queryClient.invalidateQueries({ queryKey: ['banks'] });
       showFeedback('💵 تم تسجيل التحصيل وتحديث الحسابات بنجاح!', 'success');
       setPaymentModal({ isOpen: false, client: null });
       setPayAmount('');
       setPayNotes('');
       setPayDestination('treasury');
       setPayBankId('');
-    },
-    onError: (error) => {
-      showFeedback('❌ فشل عملية التحصيل: ' + error.message, 'error');
     },
   });
 
@@ -503,18 +502,28 @@ const combinedStatement = [...statementWithBalance].reverse();
     });
   };
 
-  const handlePaymentSubmit = (e) => {
+  const handlePaymentSubmit = async (e) => {
     e.preventDefault();
-    if (!payAmount || Number(payAmount) <= 0) {
+    const numericAmount = Number(payAmount);
+    if (!payAmount || !Number.isFinite(numericAmount) || numericAmount <= 0) {
       showFeedback('الرجاء إدخال مبلغ صحيح للتحصيل', 'error');
       return;
     }
-    payMutation.mutate({
-      client: paymentModal.client,
-      amount: payAmount,
-      destination: payDestination,
-      notes: payNotes,
-    });
+    if (paymentSubmitLock.current || payMutation.isPending) return;
+
+    paymentSubmitLock.current = true;
+    try {
+      await payMutation.mutateAsync({
+        client: paymentModal.client,
+        amount: numericAmount,
+        destination: payDestination,
+        notes: payNotes,
+      });
+    } catch (error) {
+      showFeedback('❌ فشل عملية التحصيل: ' + error.message, 'error');
+    } finally {
+      paymentSubmitLock.current = false;
+    }
   };
 
   const handleSettlementSubmit = (e) => {

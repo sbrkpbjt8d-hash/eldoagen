@@ -97,10 +97,9 @@ export default function ProductsPage() {
   const saveProductMutation = useMutation({
     mutationFn: async () => {
       const cleanProductName = normalizeProductName(productName);
-      const createdRecords = [];
-
+      const batch = pb.createBatch();
       for (const item of selectedMaterials) {
-        const created = await pb.collection('products_recipes').create({
+        batch.collection('products_recipes').create({
           product_name: cleanProductName,
           selling_price: Number(sellingPrice),
           cash_price: cashPrice === '' ? Number(sellingPrice) : Number(cashPrice),
@@ -109,10 +108,10 @@ export default function ProductsPage() {
           raw_material_id: item.id,
           quantity_needed: Number(item.qtyNeeded)
         });
-        createdRecords.push(created);
       }
 
-      return createdRecords;
+      const results = await batch.send();
+      return results.map((result) => result.body);
     },
     onSuccess: async (createdRecords) => {
       queryClient.setQueryData(['products_recipes'], (previousRecords = []) => [
@@ -183,12 +182,13 @@ export default function ProductsPage() {
         : sellingPriceValue;
       const otherCostValue = Number(firstRow.other_cost ?? firstRow.otherCost ?? 0);
 
+      const batch = pb.createBatch();
       for (const record of prodRecipes) {
-        await pb.collection('products_recipes').delete(record.id);
+        batch.collection('products_recipes').delete(record.id);
       }
 
       for (const item of cleanedMaterials) {
-        await pb.collection('products_recipes').create({
+        batch.collection('products_recipes').create({
           product_name: cleanProductName,
           selling_price: sellingPriceValue,
           cash_price: cashPriceValue,
@@ -198,6 +198,8 @@ export default function ProductsPage() {
           quantity_needed: Number(item.qtyNeeded || 0)
         });
       }
+
+      await batch.send();
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products_recipes'] });
