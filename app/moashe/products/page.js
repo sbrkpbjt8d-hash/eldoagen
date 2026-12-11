@@ -19,6 +19,43 @@ function getEditingMaterialKey(material) {
   return material.editorKey || material.id;
 }
 
+async function deleteCreatedRecipeRecords(records) {
+  const errors = [];
+  for (const record of [...records].reverse()) {
+    try {
+      await pb.collection('products_recipes').delete(record.id);
+    } catch (error) {
+      errors.push(error.message || String(error));
+    }
+  }
+  return errors;
+}
+
+async function restoreDeletedRecipeRecords(records) {
+  const errors = [];
+  for (const record of [...records].reverse()) {
+    try {
+      await pb.collection('products_recipes').getOne(record.id);
+      continue;
+    } catch (error) {
+      if (error.status !== 404) {
+        errors.push(error.message || String(error));
+        continue;
+      }
+    }
+
+    const recordData = Object.fromEntries(
+      Object.entries(record).filter(([field]) => !['collectionId', 'collectionName', 'created', 'updated', 'expand'].includes(field)),
+    );
+    try {
+      await pb.collection('products_recipes').create({ ...recordData, id: record.id });
+    } catch (error) {
+      errors.push(error.message || String(error));
+    }
+  }
+  return errors;
+}
+
 export default function ProductsPage() {
   const queryClient = useQueryClient();
 
@@ -97,21 +134,29 @@ export default function ProductsPage() {
   const saveProductMutation = useMutation({
     mutationFn: async () => {
       const cleanProductName = normalizeProductName(productName);
-      const batch = pb.createBatch();
-      for (const item of selectedMaterials) {
-        batch.collection('products_recipes').create({
-          product_name: cleanProductName,
-          selling_price: Number(sellingPrice),
-          cash_price: cashPrice === '' ? Number(sellingPrice) : Number(cashPrice),
-          other_cost: Number(otherCost || 0),
-          actor_name: pb.authStore.model?.name || pb.authStore.model?.email || 'مستخدم',
-          raw_material_id: item.id,
-          quantity_needed: Number(item.qtyNeeded)
-        });
+      const createdRecords = [];
+      try {
+        for (const item of selectedMaterials) {
+          const created = await pb.collection('products_recipes').create({
+            product_name: cleanProductName,
+            selling_price: Number(sellingPrice),
+            cash_price: cashPrice === '' ? Number(sellingPrice) : Number(cashPrice),
+            other_cost: Number(otherCost || 0),
+            actor_name: pb.authStore.model?.name || pb.authStore.model?.email || 'مستخدم',
+            raw_material_id: item.id,
+            quantity_needed: Number(item.qtyNeeded)
+          });
+          createdRecords.push(created);
+        }
+      } catch (error) {
+        const rollbackErrors = await deleteCreatedRecipeRecords(createdRecords);
+        if (rollbackErrors.length) {
+          throw new Error(`${error.message || String(error)} فشل التراجع عن بعض الخامات: ${rollbackErrors.join('; ')}`);
+        }
+        throw error;
       }
 
-      const results = await batch.send();
-      return results.map((result) => result.body);
+      return createdRecords;
     },
     onSuccess: async (createdRecords) => {
       queryClient.setQueryData(['products_recipes'], (previousRecords = []) => [
@@ -182,24 +227,41 @@ export default function ProductsPage() {
         : sellingPriceValue;
       const otherCostValue = Number(firstRow.other_cost ?? firstRow.otherCost ?? 0);
 
-      const batch = pb.createBatch();
-      for (const record of prodRecipes) {
-        batch.collection('products_recipes').delete(record.id);
+      const createdRecords = [];
+      try {
+        for (const item of cleanedMaterials) {
+          const created = await pb.collection('products_recipes').create({
+            product_name: cleanProductName,
+            selling_price: sellingPriceValue,
+            cash_price: cashPriceValue,
+            other_cost: otherCostValue,
+            actor_name: pb.authStore.model?.name || pb.authStore.model?.email || 'مستخدم',
+            raw_material_id: item.id,
+            quantity_needed: Number(item.qtyNeeded || 0)
+          });
+          createdRecords.push(created);
+        }
+      } catch (error) {
+        const rollbackErrors = await deleteCreatedRecipeRecords(createdRecords);
+        if (rollbackErrors.length) {
+          throw new Error(`${error.message || String(error)} فشل التراجع عن بعض الخامات: ${rollbackErrors.join('; ')}`);
+        }
+        throw error;
       }
 
-      for (const item of cleanedMaterials) {
-        batch.collection('products_recipes').create({
-          product_name: cleanProductName,
-          selling_price: sellingPriceValue,
-          cash_price: cashPriceValue,
-          other_cost: otherCostValue,
-          actor_name: pb.authStore.model?.name || pb.authStore.model?.email || 'مستخدم',
-          raw_material_id: item.id,
-          quantity_needed: Number(item.qtyNeeded || 0)
-        });
+      try {
+        for (const record of prodRecipes) {
+          await pb.collection('products_recipes').delete(record.id);
+        }
+      } catch (error) {
+        const restoreErrors = await restoreDeletedRecipeRecords(prodRecipes);
+        const cleanupErrors = await deleteCreatedRecipeRecords(createdRecords);
+        const rollbackErrors = [...restoreErrors, ...cleanupErrors];
+        if (rollbackErrors.length) {
+          throw new Error(`${error.message || String(error)} فشل التراجع عن بعض التغييرات: ${rollbackErrors.join('; ')}`);
+        }
+        throw error;
       }
-
-      await batch.send();
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products_recipes'] });
