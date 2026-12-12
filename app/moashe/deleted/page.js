@@ -35,6 +35,8 @@ export default function DeletedRecordsPage() {
   const [password, setPassword] = useState('');
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [passwordError, setPasswordError] = useState('');
+  const [collectionFilter, setCollectionFilter] = useState('all');
+  const [searchText, setSearchText] = useState('');
 
   useEffect(() => {
     if (!isAdmin) router.replace('/login');
@@ -42,7 +44,17 @@ export default function DeletedRecordsPage() {
 
   const deletedRecordsQuery = useQuery({
     queryKey: ['deleted_records'],
-    queryFn: () => pb.collection('deleted_records').getFullList({ sort: '-created' }),
+    queryFn: async () => {
+      const [archiveResult, legacyResult] = await Promise.allSettled([
+        pb.collection('deleted_records_archive').getFullList({ sort: '-deleted_at,-created' }),
+        pb.collection('deleted_records').getFullList({ sort: '-created' }),
+      ]);
+      const archiveRecords = archiveResult.status === 'fulfilled' ? archiveResult.value : [];
+      const legacyRecords = legacyResult.status === 'fulfilled' ? legacyResult.value : [];
+      const merged = new Map();
+      for (const record of [...archiveRecords, ...legacyRecords]) merged.set(record.id, record);
+      return [...merged.values()].filter((record) => record.restored !== true);
+    },
     enabled: isAdmin && isUnlocked,
   });
 
@@ -53,6 +65,24 @@ export default function DeletedRecordsPage() {
       setRestoreConfirmRecord(null);
     },
   });
+
+  const filteredRecords = (deletedRecordsQuery.data || []).filter((record) => {
+    if (collectionFilter !== 'all' && record.collection_name !== collectionFilter) return false;
+    if (!searchText.trim()) return true;
+    const haystack = [
+      record.display_name,
+      record.deleted_by,
+      record.collection_name,
+      record.record_id,
+      record.delete_reason,
+      record.source,
+      JSON.stringify(record.record_data || {}),
+    ].join(' ').toLowerCase();
+    return haystack.includes(searchText.trim().toLowerCase());
+  });
+  const archivedCollectionNames = [...new Set(
+    (deletedRecordsQuery.data || []).map((record) => record.collection_name).filter(Boolean),
+  )].sort();
 
   if (!isAdmin) return null;
 
@@ -68,6 +98,7 @@ export default function DeletedRecordsPage() {
               setPassword('');
               return;
             }
+
             setPasswordError('كلمة المرور غير صحيحة.');
           }}
           className="space-y-5 rounded-2xl border border-gray-200 bg-white p-6 shadow-sm"
@@ -135,7 +166,43 @@ export default function DeletedRecordsPage() {
         </div>
       )}
 
-      {deletedRecordsQuery.data?.length > 0 && (
+      {deletedRecordsQuery.isSuccess && deletedRecordsQuery.data.length > 0 && (
+        <div className="grid gap-3 rounded-2xl border border-gray-200 bg-white p-4 md:grid-cols-3">
+          <label className="space-y-1 text-xs font-bold text-gray-700">
+            <span>الجدول</span>
+            <select
+              value={collectionFilter}
+              onChange={(event) => setCollectionFilter(event.target.value)}
+              className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm"
+            >
+              <option value="all">جميع الجداول</option>
+              {archivedCollectionNames.map((collectionName) => (
+                <option key={collectionName} value={collectionName}>
+                  {COLLECTION_LABELS[collectionName] || collectionName}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1 text-xs font-bold text-gray-700 md:col-span-2">
+            <span>بحث</span>
+            <input
+              type="search"
+              value={searchText}
+              onChange={(event) => setSearchText(event.target.value)}
+              placeholder="ابحث بالاسم أو المستخدم أو المعرف أو السبب..."
+              className="mt-1 w-full rounded-xl border border-gray-300 px-3 py-2 text-sm"
+            />
+          </label>
+        </div>
+      )}
+
+      {filteredRecords.length === 0 && deletedRecordsQuery.isSuccess && deletedRecordsQuery.data.length > 0 && (
+        <div className="rounded-xl border border-gray-200 bg-white p-8 text-center text-sm font-bold text-gray-500">
+          لا توجد نتائج مطابقة للبحث أو الفلتر.
+        </div>
+      )}
+
+      {filteredRecords.length > 0 && (
         <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white shadow-sm">
           <table className="w-full min-w-180 text-right text-sm">
             <thead className="bg-gray-100 text-xs text-gray-600">
@@ -144,12 +211,13 @@ export default function DeletedRecordsPage() {
                 <th className="p-3">السجل</th>
                 <th className="p-3">معرّف السجل</th>
                 <th className="p-3">حُذف بواسطة</th>
+                <th className="p-3">السبب / المصدر</th>
                 <th className="p-3">وقت الأرشفة</th>
                 <th className="p-3">الإجراء</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {deletedRecordsQuery.data.map((record) => (
+              {filteredRecords.map((record) => (
                 <tr key={record.id}>
                   <td className="p-3 font-bold text-gray-700">
                     {COLLECTION_LABELS[record.collection_name] || record.collection_name}
@@ -159,8 +227,14 @@ export default function DeletedRecordsPage() {
                   </td>
                   <td className="p-3 font-mono text-xs text-gray-500">{record.record_id}</td>
                   <td className="p-3 text-gray-600">{record.deleted_by || 'غير معروف'}</td>
+                  <td className="p-3 text-xs text-gray-600">
+                    <div className="font-bold">{record.delete_reason || '-'}</div>
+                    <div className="mt-1 text-gray-400">{record.source || '-'}</div>
+                  </td>
                   <td className="p-3 text-gray-600">
-                    {record.created ? new Date(record.created).toLocaleString('ar-EG') : '-'}
+                    {(record.deleted_at || record.created)
+                      ? new Date(record.deleted_at || record.created).toLocaleString('ar-EG')
+                      : '-'}
                   </td>
                   <td className="p-3">
                     <button

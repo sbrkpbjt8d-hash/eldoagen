@@ -1,4 +1,5 @@
 import { pb } from './pocketbase';
+import { moveToTrash } from './moveToTrash';
 
 export const ARCHIVABLE_COLLECTIONS = new Set([
   'advances',
@@ -53,31 +54,11 @@ export async function archiveAndDeleteRecord(collectionName, recordId, displayNa
     throw new Error('أرشفة المحذوفات متاحة للأدمن فقط.');
   }
 
-  const record = await pb.collection(collectionName).getOne(recordId);
-  const recordData = Object.fromEntries(
-    Object.entries(record).filter(([field]) => !SYSTEM_FIELDS.has(field)),
-  );
-  const archivedRecord = await pb.collection('deleted_records').create({
-    collection_name: collectionName,
-    record_id: record.id,
-    record_data: recordData,
-    display_name: displayName || getDeletedRecordLabel(recordData),
-    deleted_by: pb.authStore.model?.email || pb.authStore.model?.name || 'مسؤول النظام',
+  return moveToTrash(pb, collectionName, recordId, {
+    displayName,
+    deleteReason: 'حذف يدوي',
+    source: 'manual_user_click',
   });
-
-  try {
-    return await pb.collection(collectionName).delete(recordId);
-  } catch (deleteError) {
-    try {
-      await pb.collection('deleted_records').delete(archivedRecord.id);
-    } catch (archiveCleanupError) {
-      throw new Error(
-        `فشل حذف السجل بعد حفظ نسخة في المحذوفات، وتعذر تنظيف النسخة: ${archiveCleanupError.message}`,
-        { cause: deleteError },
-      );
-    }
-    throw deleteError;
-  }
 }
 
 export async function restoreDeletedRecord(archivedRecord) {
@@ -108,19 +89,38 @@ export async function restoreDeletedRecord(archivedRecord) {
     throw new Error('يوجد سجل حالي بهذا المعرّف؛ لم يتم تغيير أي بيانات.');
   }
 
-  const restoredRecord = await pb.collection(collectionName).create({
-    ...recordData,
-    id: recordId,
-  });
-  if (restoredRecord.id !== recordId) {
-    try {
-      await pb.collection(collectionName).delete(restoredRecord.id);
-    } catch (cleanupError) {
-      throw new Error(
-        `أنشأ PocketBase السجل بمعرّف مختلف، وتعذر تنظيفه: ${cleanupError.message}. النسخة الأصلية ما زالت في المحذوفات.`,
-      );
-    }
-    throw new Error('PocketBase لم يقبل المعرّف الأصلي؛ بقيت النسخة محفوظة في المحذوفات دون حذفها.');
+  const restorableData = Object.fromEntries(
+    Object.entries(recordData).filter(([field]) => !SYSTEM_FIELDS.has(field)),
+  );
+  let restoredRecord;
+  try {
+    restoredRecord = await pb.collection(collectionName).create({
+      ...restorableData,
+      id: recordId,
+    });
+  } catch (error) {
+    const validationMessage = error?.response?.data?.message
+      || error?.response?.message
+      || error?.message
+      || 'تعذر إنشاء السجل.';
+    throw new Error(`تعذر الاستعادة بسبب تعارض في المعرّف أو حقول فريدة: ${validationMessage}`);
   }
-  await pb.collection('deleted_records').delete(archivedRecord.id);
+  if (restoredRecord.id !== recordId) {
+    throw new Error('PocketBase لم يقبل المعرّف الأصلي للسجل؛ لم يتم اعتماد الاستعادة.');
+  }
+  const restoredMetadata = {
+    restored: true,
+    restored_at: new Date().toISOString(),
+    restored_by: pb.authStore.model?.email || pb.authStore.model?.name || 'مسؤول النظام',
+  };
+  for (const archiveCollectionName of ['deleted_records_archive', 'deleted_records']) {
+    try {
+      await pb.collection(archiveCollectionName).update(archivedRecord.id, restoredMetadata);
+      return;
+    } catch (error) {
+      if (error.status === 404) continue;
+      throw new Error(`تم استعادة السجل، لكن تعذر تحديث حالة الأرشيف: ${error.message}`);
+    }
+  }
+  throw new Error('تم استعادة السجل، لكن لم يتم العثور على سجل الأرشيف لتحديث حالة الاستعادة.');
 }

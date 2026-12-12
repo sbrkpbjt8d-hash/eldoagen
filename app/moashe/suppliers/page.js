@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { moveToTrash } from '../../lib/moveToTrash';
 import { isSupplierSettlement } from '../../lib/supplier-transactions';
 
 export default function SuppliersPage() {
@@ -212,7 +213,12 @@ export default function SuppliersPage() {
           balance: newBalance,
         });
       } catch (error) {
-        await pb.collection('supplier_transactions').delete(transaction.id).catch(() => {});
+        await moveToTrash(pb, 'supplier_transactions', transaction.id, {
+          displayName: 'حركة مورد ناتجة عن تراجع تلقائي',
+          deleteReason: 'تراجع تلقائي بعد فشل تحديث الرصيد',
+          source: 'automatic_rollback',
+          bulkConfirmed: true,
+        }).catch(() => {});
         throw error;
       }
     },

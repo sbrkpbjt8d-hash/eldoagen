@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { moveToTrash } from '../../lib/moveToTrash';
 import { useReactToPrint } from 'react-to-print';
 import { isSupplierSettlement } from '../../lib/supplier-transactions';
 
@@ -224,7 +225,12 @@ export default function TreasuryPage() {
   };
   const createWithRollback = async (collectionName, fields, registerRollback) => {
     const record = await pb.collection(collectionName).create(fields);
-    registerRollback(() => pb.collection(collectionName).delete(record.id));
+    registerRollback(() => moveToTrash(pb, collectionName, record.id, {
+      displayName: record.title || record.notes || 'حركة خزنة',
+      deleteReason: 'تراجع تلقائي بعد فشل عملية الخزنة',
+      source: 'automatic_rollback',
+      bulkConfirmed: true,
+    }));
     return record;
   };
 

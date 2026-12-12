@@ -51,7 +51,19 @@ export default function SystemLogsPage() {
 
   const { data: deletedRecords = [], isError: deletedRecordsError } = useQuery({
     queryKey: ['logs_deleted_records'],
-    queryFn: () => pb.collection('deleted_records').getFullList({ sort: '-created' }),
+    queryFn: async () => {
+      const [archiveResult, legacyResult] = await Promise.allSettled([
+        pb.collection('deleted_records_archive').getFullList({ sort: '-deleted_at,-created' }),
+        pb.collection('deleted_records').getFullList({ sort: '-created' }),
+      ]);
+      const archiveRecords = archiveResult.status === 'fulfilled' ? archiveResult.value : [];
+      const legacyRecords = legacyResult.status === 'fulfilled' ? legacyResult.value : [];
+      const merged = new Map();
+      for (const record of [...archiveRecords, ...legacyRecords]) {
+        if (record.restored !== true) merged.set(record.id, record);
+      }
+      return [...merged.values()];
+    },
   });
 
   const { data: invoiceLogs = [], isError: invoiceLogsError } = useQuery({

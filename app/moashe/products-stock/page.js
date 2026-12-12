@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { moveManyToTrash } from '../../lib/moveToTrash';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
 import toast, { Toaster } from 'react-hot-toast';
 
@@ -490,7 +491,7 @@ export default function ProductionStockPage() {
   });
 
   const deleteAllHistoryMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async ({ bulkConfirmed = false } = {}) => {
       const product = historyModal.product;
       if (!product) throw new Error('لم يتم اختيار منتج');
 
@@ -502,14 +503,17 @@ export default function ProductionStockPage() {
         )
       ));
 
-      for (const transaction of historyItems) {
-        await archiveAndDeleteRecord(
-          'product_stock_transactions',
-          transaction.id,
-          transaction.title || 'حركة مخزون',
-          { allowNonAdmin: true },
-        );
-      }
+      await moveManyToTrash(
+        pb,
+        'product_stock_transactions',
+        historyItems.map((transaction) => transaction.id),
+        {
+          displayName: 'حركة مخزون',
+          deleteReason: 'حذف يدوي لجميع حركات المنتج',
+          source: 'manual_user_bulk_confirm',
+          bulkConfirmed,
+        },
+      );
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['product_stock_transactions'] });
@@ -821,7 +825,7 @@ export default function ProductionStockPage() {
                     isOpen: true,
                     title: 'حذف سجل المنتج بالكامل',
                     message: 'هل تريد حذف كل حركات هذا المنتج من السجل؟ لن تتغير كمية المخزون الحالية.',
-                    onConfirm: () => deleteAllHistoryMutation.mutate(),
+                    onConfirm: () => deleteAllHistoryMutation.mutate({ bulkConfirmed: true }),
                   })}
                   disabled={deleteAllHistoryMutation.isPending}
                   className="rounded-xl bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"

@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { moveManyToTrash, moveToTrash } from '../../lib/moveToTrash';
 import toast, { Toaster } from 'react-hot-toast';
 import { useReactToPrint } from 'react-to-print';
 
@@ -23,7 +24,12 @@ async function deleteCreatedRecipeRecords(records) {
   const errors = [];
   for (const record of [...records].reverse()) {
     try {
-      await pb.collection('products_recipes').delete(record.id);
+      await moveToTrash(pb, 'products_recipes', record.id, {
+        displayName: record.product_name || record.name || 'تركيبة منتج',
+        deleteReason: 'تراجع تلقائي بعد فشل حفظ التركيبة',
+        source: 'automatic_rollback',
+        bulkConfirmed: true,
+      });
     } catch (error) {
       errors.push(error.message || String(error));
     }
@@ -206,7 +212,7 @@ export default function ProductsPage() {
   });
 
   const updateRecipeMaterialsMutation = useMutation({
-    mutationFn: async ({ prodName, nextProductName, nextMaterials }) => {
+    mutationFn: async ({ prodName, nextProductName, nextMaterials, bulkConfirmed = false }) => {
       const prodRecipes = allRecipes.filter(r => normalizeProductName(r.product_name ?? r.name ?? r.product ?? '') === normalizeProductName(prodName));
       if (!prodRecipes.length) throw new Error('لا توجد بيانات لهذا المنتج');
 
@@ -250,9 +256,17 @@ export default function ProductsPage() {
       }
 
       try {
-        for (const record of prodRecipes) {
-          await pb.collection('products_recipes').delete(record.id);
-        }
+        await moveManyToTrash(
+          pb,
+          'products_recipes',
+          prodRecipes.map((record) => record.id),
+          {
+            displayName: cleanProductName,
+            deleteReason: 'استبدال تركيبة المنتج من شاشة التعديل',
+            source: 'explicit_recipe_edit',
+            bulkConfirmed,
+          },
+        );
       } catch (error) {
         const restoreErrors = await restoreDeletedRecipeRecords(prodRecipes);
         const cleanupErrors = await deleteCreatedRecipeRecords(createdRecords);
@@ -279,11 +293,14 @@ export default function ProductsPage() {
 
   // 4. استخدام Mutation لحذف المنتج وكل تراكيبه وتحديث الكاش تلقائياً
   const deleteProductMutation = useMutation({
-    mutationFn: async (prodName) => {
+    mutationFn: async ({ prodName, bulkConfirmed = false }) => {
       const prodRecipes = allRecipes.filter(r => (r.product_name || r.name) === prodName);
-      for (const record of prodRecipes) {
-        await archiveAndDeleteRecord('products_recipes', record.id, prodName, { allowNonAdmin: true });
-      }
+      await moveManyToTrash(pb, 'products_recipes', prodRecipes.map((record) => record.id), {
+        displayName: prodName,
+        deleteReason: 'حذف يدوي لمنتج وكل تراكيبه',
+        source: 'manual_user_bulk_confirm',
+        bulkConfirmed,
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['products_recipes'] });
@@ -372,11 +389,15 @@ export default function ProductsPage() {
   }
 
   function handleDeleteProduct(prodName) {
+    const recipeCount = allRecipes.filter(r => (r.product_name || r.name) === prodName).length;
     setConfirmModal({
       isOpen: true,
       title: 'تأكيد حذف المنتج',
-      message: `هل أنت متأكد من حذف المنتج "${prodName}" بكل خاماته وتراكيبه المسجلة؟`,
-      onConfirm: () => deleteProductMutation.mutate(prodName)
+      message: `هل أنت متأكد من حذف المنتج "${prodName}" بكل ${recipeCount} تركيبة مسجلة؟`,
+      onConfirm: () => deleteProductMutation.mutate({
+        prodName,
+        bulkConfirmed: recipeCount > 5,
+      })
     });
   }
 
@@ -909,11 +930,28 @@ export default function ProductsPage() {
                               toast.error('يجب إضافة خامة واحدة على الأقل!');
                               return;
                             }
-                            updateRecipeMaterialsMutation.mutate({
+                            const matchingCount = allRecipes.filter((record) =>
+                              normalizeProductName(record.product_name ?? record.name ?? record.product ?? '') === normalizeProductName(prodName)
+                            ).length;
+                            const mutationPayload = {
                               prodName,
                               nextProductName: editingProductName,
                               nextMaterials: editingMaterials,
-                            });
+                              bulkConfirmed: false,
+                            };
+                            if (matchingCount > 5) {
+                              setConfirmModal({
+                                isOpen: true,
+                                title: 'تأكيد استبدال تركيبة كبيرة',
+                                message: `هذه العملية ستستبدل ${matchingCount} تركيبة محفوظة. هل تؤكد الموافقة الجماعية؟`,
+                                onConfirm: () => updateRecipeMaterialsMutation.mutate({
+                                  ...mutationPayload,
+                                  bulkConfirmed: true,
+                                }),
+                              });
+                              return;
+                            }
+                            updateRecipeMaterialsMutation.mutate(mutationPayload);
                           }}
                           disabled={updateRecipeMaterialsMutation.isPending}
                           className="w-full bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold px-3 py-2.5 rounded-xl transition disabled:opacity-50"

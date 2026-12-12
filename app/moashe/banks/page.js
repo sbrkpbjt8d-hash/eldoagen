@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { moveToTrash } from '../../lib/moveToTrash';
 import { useReactToPrint } from 'react-to-print';
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -434,7 +435,12 @@ export default function BanksPage() {
           actor_name: actorName,
         });
       } catch (error) {
-        await pb.collection('treasury_transactions').delete(transaction.id).catch(() => {});
+        await moveToTrash(pb, 'treasury_transactions', transaction.id, {
+          displayName: 'حركة خزنة ناتجة عن تراجع تلقائي',
+          deleteReason: 'تراجع تلقائي بعد فشل تحديث الرصيد',
+          source: 'automatic_rollback',
+          bulkConfirmed: true,
+        }).catch(() => {});
         throw error;
       }
 
