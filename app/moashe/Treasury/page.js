@@ -8,7 +8,56 @@ import { useReactToPrint } from 'react-to-print';
 import { isSupplierSettlement } from '../../lib/supplier-transactions';
 
 const EGYPT_TIME_ZONE = 'Africa/Cairo';
+const EGYPT_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: EGYPT_TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const EGYPT_DATE_DISPLAY_FORMATTER = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: EGYPT_TIME_ZONE,
+  dateStyle: 'short',
+});
+const EGYPT_TIME_DISPLAY_FORMATTER = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: EGYPT_TIME_ZONE,
+  hour: 'numeric',
+  minute: '2-digit',
+  second: '2-digit',
+});
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+const getEgyptDateKey = (value) => {
+  const dateValue = String(value || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) return dateValue;
+
+  const date = new Date(dateValue);
+  if (Number.isNaN(date.getTime())) return dateValue.slice(0, 10);
+
+  const parts = EGYPT_DATE_FORMATTER.formatToParts(date);
+  const dateParts = Object.fromEntries(parts.map(({ type, value: partValue }) => [type, partValue]));
+  return `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
+};
+const formatEgyptDateTime = (value, created) => {
+  const dateValue = String(value || '');
+  const dateOnlyMatch = dateValue.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T]00:00:00(?:\.0+)?(?:Z|\+00:00)?)?$/);
+  if (dateOnlyMatch) {
+    const dateOnly = new Date(Date.UTC(
+      Number(dateOnlyMatch[1]),
+      Number(dateOnlyMatch[2]) - 1,
+      Number(dateOnlyMatch[3]),
+      12,
+    ));
+    const formattedDate = EGYPT_DATE_DISPLAY_FORMATTER.format(dateOnly);
+    const createdDate = new Date(String(created || ''));
+    return Number.isNaN(createdDate.getTime())
+      ? formattedDate
+      : `${formattedDate}، ${EGYPT_TIME_DISPLAY_FORMATTER.format(createdDate)}`;
+  }
+
+  const date = new Date(dateValue);
+  return Number.isNaN(date.getTime())
+    ? dateValue
+    : date.toLocaleString('ar-EG', { timeZone: EGYPT_TIME_ZONE });
+};
 
 export default function TreasuryPage() {
   const queryClient = useQueryClient();
@@ -227,6 +276,12 @@ export default function TreasuryPage() {
     }));
     return record;
   };
+  const createTreasuryTransactionWithServerDate = async (fields, registerRollback) => {
+    const record = await createWithRollback('treasury_transactions', fields, registerRollback);
+    return await pb.collection('treasury_transactions').update(record.id, {
+      date: record.created,
+    });
+  };
 
   // Mutation لحفظ الرصيد الافتتاحي
   const saveOpeningBalanceMutation = useMutation({
@@ -347,7 +402,6 @@ export default function TreasuryPage() {
       await ensureLatestBalanceSnapshot({ includeBanks: true });
 
       const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
-      const date = new Date().toISOString();
       const treasuryTargetBalance = roundMoney(currentBalance - amount);
       if (treasury?.id) {
         await updateWithRollback('treasury', treasury, { balance: treasuryTargetBalance }, registerRollback);
@@ -361,7 +415,7 @@ export default function TreasuryPage() {
         balance: roundMoney(Number(bank.balance || 0) + amount),
         actor_name: actorName,
       }, registerRollback);
-      return await pb.collection('treasury_transactions').create({
+      return await createTreasuryTransactionWithServerDate({
         type: 'purchase',
         movement_type: 'bank_deposit',
         source_type: 'treasury',
@@ -369,9 +423,8 @@ export default function TreasuryPage() {
         amount,
         title: `إيداع من الخزنة إلى البنك: ${bank.name}`,
         notes: depositNotes.trim() || 'إيداع بنكي',
-        date,
         actor_name: actorName,
-      });
+      }, registerRollback);
     }),
     onSuccess: async () => {
       await Promise.all([
@@ -397,7 +450,6 @@ export default function TreasuryPage() {
       await ensureLatestBalanceSnapshot();
 
       const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
-      const date = new Date().toISOString();
       const treasuryTargetBalance = roundMoney(currentBalance + amount);
       if (treasury?.id) {
         await updateWithRollback('treasury', treasury, {
@@ -410,16 +462,15 @@ export default function TreasuryPage() {
         }, registerRollback);
       }
 
-      return await pb.collection('treasury_transactions').create({
+      return await createTreasuryTransactionWithServerDate({
         type: 'purchase',
         movement_type: 'cash_deposit',
         source_type: 'treasury',
         amount,
         title: cashDepositDescription.trim(),
         notes: cashDepositDescription.trim(),
-        date,
         actor_name: actorName,
-      });
+      }, registerRollback);
     }),
     onSuccess: async () => {
       await Promise.all([
@@ -444,16 +495,14 @@ export default function TreasuryPage() {
       await ensureLatestBalanceSnapshot();
 
       const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
-      const date = new Date().toISOString();
       const treasuryTargetBalance = roundMoney(currentBalance - amount);
-      const transaction = await createWithRollback('treasury_transactions', {
+      const transaction = await createTreasuryTransactionWithServerDate({
         type: 'purchase',
         movement_type: 'cash_withdrawal',
         source_type: 'treasury',
         amount,
         title: 'سحب نقدي من الخزنة',
         notes: reason,
-        date,
         actor_name: actorName,
       }, registerRollback);
 
@@ -708,13 +757,14 @@ export default function TreasuryPage() {
   };
 
   const getTransactionTimestamp = (transaction) => {
-    const movementTime = Date.parse(transaction.displayDate || getTransactionDate(transaction) || '');
-    if (!Number.isNaN(movementTime)) return movementTime;
     const createdTime = Date.parse(transaction.created || '');
-    return Number.isNaN(createdTime) ? 0 : createdTime;
+    if (!Number.isNaN(createdTime)) return createdTime;
+
+    const movementTime = Date.parse(transaction.displayDate || getTransactionDate(transaction) || '');
+    return Number.isNaN(movementTime) ? 0 : movementTime;
   };
 
-  const getTransactionDay = (transaction) => String(getTransactionDate(transaction) || '').slice(0, 10);
+  const getTransactionDay = (transaction) => getEgyptDateKey(getTransactionDate(transaction));
 
 
 
@@ -914,7 +964,12 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
-        
+        <div className={`p-6 rounded-3xl shadow-xl text-white ${currentBalance < 0 ? 'bg-red-600' : 'bg-blue-600'}`}>
+          <h2 className="text-xs font-bold opacity-80 uppercase tracking-wider">إجمالي الرصيد الحالي بالخزنة</h2>
+          <p className="text-4xl font-black mt-2">
+            {isTreasuryDataPending || hasTreasuryDataError ? '—' : `${currentBalance.toLocaleString()} ج.م`}
+          </p>
+        </div>
 
         <div className="bg-emerald-600 p-6 rounded-3xl shadow-xl text-white">
           <h2 className="text-xs font-bold opacity-80 uppercase tracking-wider">إجمالي الإيداعات</h2>
@@ -1086,7 +1141,7 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
             <tbody className="divide-y divide-gray-100">
               {filteredTreasuryTransactions.map((tx) => (
                 <tr key={tx.id} className="hover:bg-gray-50 transition">
-                  <td className="p-3 text-gray-600">{new Date(tx.displayDate || tx.date).toLocaleString('ar-EG', { timeZone: EGYPT_TIME_ZONE })}</td>
+                  <td className="p-3 text-gray-600">{formatEgyptDateTime(tx.displayDate || tx.date, tx.created)}</td>
                   <td className="p-3">
                     <span className={`px-2.5 py-1 rounded-xl text-[10px] font-bold ${tx.signedAmount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
                       {tx.signedAmount > 0 ? 'إيداع' : 'سحب'}
