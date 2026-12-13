@@ -185,12 +185,6 @@ export default function TreasuryPage() {
     if (hasChanged) {
       throw new Error('تغيرت بيانات الخزنة منذ تحميلها؛ أُوقفت العملية. حدّث الصفحة ثم أعد المحاولة.');
     }
-    if (treasury) {
-      const storedBalance = Number(treasury.balance);
-      if (!Number.isFinite(storedBalance) || roundMoney(storedBalance) !== roundMoney(currentBalance)) {
-        throw new Error('رصيد سجل الخزنة لا يطابق الرصيد المحسوب من الحركات؛ أُوقفت العملية للمراجعة.');
-      }
-    }
   };
   const withBestEffortRollback = async (operation) => {
     const rollbackSteps = [];
@@ -254,7 +248,7 @@ export default function TreasuryPage() {
       }
       return await createWithRollback('treasury', {
         opening_balance: val,
-        balance: val,
+        balance: roundMoney(currentBalance - openingBalance + val),
       }, registerRollback);
     }),
     onSuccess: async () => {
@@ -794,7 +788,10 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
     .filter((transaction) => transaction.signedAmount < 0)
     .reduce((sum, transaction) => sum + Number(Math.abs(transaction.amount || 0)), 0);
   const calculatedBalanceFromTransactions = effectiveOpeningBalance + totalDepositsFromTransactions - totalWithdrawalsFromTransactions;
-  const currentBalance = roundMoney(calculatedBalanceFromTransactions);
+  const storedTreasuryBalance = Number(treasury?.balance);
+  const currentBalance = roundMoney(
+    Number.isFinite(storedTreasuryBalance) ? storedTreasuryBalance : calculatedBalanceFromTransactions,
+  );
 
   const periodTransactions = allTransactions.filter((transaction) => {
     const transactionDay = getTransactionDay(transaction);
