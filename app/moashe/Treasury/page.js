@@ -964,12 +964,7 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
       )}
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
-        <div className={`p-6 rounded-3xl shadow-xl text-white ${currentBalance < 0 ? 'bg-red-600' : 'bg-blue-600'}`}>
-          <h2 className="text-xs font-bold opacity-80 uppercase tracking-wider">إجمالي الرصيد الحالي بالخزنة</h2>
-          <p className="text-4xl font-black mt-2">
-            {isTreasuryDataPending || hasTreasuryDataError ? '—' : `${currentBalance.toLocaleString()} ج.م`}
-          </p>
-        </div>
+      
 
         <div className="bg-emerald-600 p-6 rounded-3xl shadow-xl text-white">
           <h2 className="text-xs font-bold opacity-80 uppercase tracking-wider">إجمالي الإيداعات</h2>
