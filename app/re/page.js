@@ -224,10 +224,12 @@ export default function ReportsPage() {
           amount *= -1;
         }
 
-        return { amount, date: transaction.date || transaction.created || '' };
+        return { amount, date: transaction.date || transaction.created || transaction.updated || '' };
       })
-      .filter((transaction) => transaction.date && (transaction.amount !== 0 || String(transaction.amount || '').trim() !== '')),
-  ].filter((entry) => entry.date).sort((first, second) => new Date(first.date) - new Date(second.date));
+      .filter((transaction) => transaction.date || transaction.amount !== 0),
+  ].filter((entry) => entry.date || entry.amount !== 0).sort((first, second) => (
+    new Date(first.date || 0) - new Date(second.date || 0)
+  ));
 
   const treasuryBalance = treasuryOpeningBalance + treasuryMovementEntries.reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
 
@@ -281,7 +283,51 @@ export default function ReportsPage() {
   })).map(item => ({ ...item, value: item.quantity * item.unitCost }));
 
   const productValue = productRows.reduce((sum, item) => sum + item.value, 0);
-  const banksBalance = banks.reduce((sum, bank) => sum + Number(bank.balance || 0), 0);
+  const linkedBankId = (value) => String(typeof value === 'string' ? value : value?.id || '').trim();
+  const getBankTransactionSignedAmount = (transaction) => {
+    if (transaction.movementType === 'bank_adjustment') return Number(transaction.amount || 0);
+    if (transaction.movementType === 'bank_transfer') {
+      return transaction.isIncoming ? Number(transaction.amount || 0) : -Number(transaction.amount || 0);
+    }
+    return ['client_payment', 'other_advance_return', 'bank_deposit'].includes(transaction.movementType)
+      ? Number(transaction.amount || 0)
+      : -Number(transaction.amount || 0);
+  };
+  const getBankLedgerBalance = (bank) => {
+    const bankId = String(bank.id || '');
+    const movements = [
+      ...expenses.filter((item) => linkedBankId(item.bank_id) === bankId).map((item) => ({ ...item, movementType: 'expense' })),
+      ...allClientTransactions
+        .filter((item) => String(item.destination || '').toLowerCase() === 'banks' && linkedBankId(item.bank_id) === bankId)
+        .map((item) => ({ ...item, movementType: 'client_payment' })),
+      ...supplierLedgerTransactions
+        .filter((item) => String(item.destination || '').toLowerCase() === 'banks' && linkedBankId(item.bank_id) === bankId)
+        .map((item) => ({ ...item, movementType: 'supplier_payment' })),
+      ...treasuryTransactions.filter((item) => {
+        const movementType = String(item.movement_type || '').toLowerCase();
+        const itemBankId = linkedBankId(item.bank_id);
+        const destinationBankId = linkedBankId(item.destination_bank_id);
+        if (['other_advance', 'other_advance_return'].includes(movementType)) {
+          return item.source_type === 'bank' && itemBankId === bankId;
+        }
+        if (movementType === 'bank_deposit') return item.source_type === 'treasury' && itemBankId === bankId;
+        if (movementType === 'bank_adjustment') return item.source_type === 'bank' && itemBankId === bankId;
+        if (movementType === 'bank_transfer') {
+          return itemBankId === bankId || destinationBankId === bankId || String(item.title || '').includes(`إلى بنك ${bank.name}`);
+        }
+        return false;
+      }).map((item) => ({
+        ...item,
+        movementType: String(item.movement_type || '').toLowerCase(),
+        isIncoming: linkedBankId(item.destination_bank_id) === bankId || String(item.title || '').includes(`إلى بنك ${bank.name}`),
+      })),
+    ];
+
+    return Number(bank.opening_balance || 0) + movements.reduce((balance, movement) => (
+      balance + getBankTransactionSignedAmount(movement)
+    ), 0);
+  };
+  const banksBalance = banks.reduce((sum, bank) => sum + getBankLedgerBalance(bank), 0);
   const customerDebts = clients.reduce((sum, item) => sum + Number(item.balance || 0), 0);
   const supplierDebts = suppliers.reduce((sum, supplier) => sum + getSupplierLedgerBalance(supplier), 0);
   

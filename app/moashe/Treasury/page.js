@@ -663,8 +663,9 @@ export default function TreasuryPage() {
     .map(transaction => ({
       id: transaction.id,
       collection: 'treasury_transactions',
-      date: transaction.date || transaction.created,
+      date: transaction.date || transaction.created || transaction.updated,
       created: transaction.created,
+      updated: transaction.updated,
       movementType: 'sales_return',
       title: transaction.title || 'مرتجع فاتورة بيع',
       amount: Math.abs(Number(transaction.amount || 0)),
@@ -681,8 +682,9 @@ export default function TreasuryPage() {
       return {
         id: transaction.id,
         collection: 'treasury_transactions',
-        date: transaction.date || transaction.created,
+        date: transaction.date || transaction.created || transaction.updated,
         created: transaction.created,
+        updated: transaction.updated,
         movementType: isReturn ? 'other_advance_return' : 'other_advance',
         title: transaction.title || (isReturn ? 'رد عهدة' : 'صرف عهدة'),
         amount: Number(transaction.amount || 0),
@@ -697,8 +699,9 @@ export default function TreasuryPage() {
     .map(transaction => ({
       id: transaction.id,
       collection: 'treasury_transactions',
-      date: transaction.date || transaction.created,
+      date: transaction.date || transaction.created || transaction.updated,
       created: transaction.created,
+      updated: transaction.updated,
       movementType: 'bank_deposit',
       title: transaction.title || 'إيداع في بنك',
       amount: Number(transaction.amount || 0),
@@ -712,8 +715,9 @@ export default function TreasuryPage() {
     .map(transaction => ({
       id: transaction.id,
       collection: 'treasury_transactions',
-      date: transaction.date || transaction.created,
+      date: transaction.date || transaction.created || transaction.updated,
       created: transaction.created,
+      updated: transaction.updated,
       movementType: 'bank_transfer',
       title: transaction.title || 'تحويل من بنك إلى الخزنة',
       amount: Number(transaction.amount || 0),
@@ -727,8 +731,9 @@ export default function TreasuryPage() {
     .map(transaction => ({
       id: transaction.id,
       collection: 'treasury_transactions',
-      date: transaction.date || transaction.created,
+      date: transaction.date || transaction.created || transaction.updated,
       created: transaction.created,
+      updated: transaction.updated,
       movementType: 'cash_deposit',
       title: transaction.title || 'إيداع في الخزنة',
       amount: Number(transaction.amount || 0),
@@ -742,8 +747,9 @@ export default function TreasuryPage() {
     .map(transaction => ({
       id: transaction.id,
       collection: 'treasury_transactions',
-      date: transaction.date || transaction.created,
+      date: transaction.date || transaction.created || transaction.updated,
       created: transaction.created,
+      updated: transaction.updated,
       movementType: 'cash_withdrawal',
       title: transaction.title || 'سحب نقدي من الخزنة',
       amount: Math.abs(Number(transaction.amount || 0)),
@@ -753,7 +759,7 @@ export default function TreasuryPage() {
     }));
 
   const getTransactionDate = (transaction) => {
-    return transaction.date || transaction.created;
+    return transaction.date || transaction.created || transaction.updated;
   };
 
   const getTransactionTimestamp = (transaction) => {
@@ -838,10 +844,7 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
     .filter((transaction) => transaction.signedAmount < 0)
     .reduce((sum, transaction) => sum + Number(Math.abs(transaction.amount || 0)), 0);
   const calculatedBalanceFromTransactions = effectiveOpeningBalance + totalDepositsFromTransactions - totalWithdrawalsFromTransactions;
-  const storedTreasuryBalance = Number(treasury?.balance);
-  const currentBalance = roundMoney(
-    Number.isFinite(storedTreasuryBalance) ? storedTreasuryBalance : calculatedBalanceFromTransactions,
-  );
+  const currentBalance = roundMoney(calculatedBalanceFromTransactions);
 
   const periodTransactions = allTransactions.filter((transaction) => {
     const transactionDay = getTransactionDay(transaction);
