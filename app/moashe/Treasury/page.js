@@ -37,7 +37,9 @@ const getEgyptDateKey = (value) => {
   return `${dateParts.year}-${dateParts.month}-${dateParts.day}`;
 };
 const formatEgyptDateTime = (value, created) => {
-  const dateValue = String(value || '');
+  const dateValue = String(value || created || '').trim();
+  if (!dateValue) return 'غير متاح';
+
   const dateOnlyMatch = dateValue.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T]00:00:00(?:\.0+)?(?:Z|\+00:00)?)?$/);
   if (dateOnlyMatch) {
     const dateOnly = new Date(Date.UTC(
@@ -277,10 +279,10 @@ export default function TreasuryPage() {
     return record;
   };
   const createTreasuryTransactionWithServerDate = async (fields, registerRollback) => {
-    const record = await createWithRollback('treasury_transactions', fields, registerRollback);
-    return await pb.collection('treasury_transactions').update(record.id, {
-      date: record.created,
-    });
+    return await createWithRollback('treasury_transactions', {
+      ...fields,
+      date: new Date().toISOString(),
+    }, registerRollback);
   };
 
   // Mutation لحفظ الرصيد الافتتاحي
@@ -1139,7 +1141,9 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
             <tbody className="divide-y divide-gray-100">
               {filteredTreasuryTransactions.map((tx) => (
                 <tr key={tx.id} className="hover:bg-gray-50 transition">
-                  <td className="p-3 text-gray-600">{formatEgyptDateTime(tx.displayDate || tx.date, tx.created)}</td>
+                  <td className="p-3 text-gray-600">
+                    {formatEgyptDateTime(tx.displayDate || tx.date || tx.created || tx.updated, tx.created)}
+                  </td>
                   <td className="p-3">
                     <span className={`px-2.5 py-1 rounded-xl text-[10px] font-bold ${tx.signedAmount > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}`}>
                       {tx.signedAmount > 0 ? 'إيداع' : 'سحب'}
