@@ -284,7 +284,7 @@ export default function BanksPage() {
       const sourceStoredBalance = Number(sourceBank.balance || 0);
       const destinationBalance = destinationBank ? getBankLedgerBalance(destinationBank) : 0;
       const destinationStoredBalance = Number(destinationBank?.balance || 0);
-      if (amount > sourceBalance) throw new Error('مبلغ التحويل أكبر من رصيد البنك المصدر.');
+      if (transferDestination !== 'bank' && amount > sourceBalance) throw new Error('مبلغ التحويل أكبر من رصيد البنك المصدر.');
       if (transferDestination === 'treasury' && !treasury?.id) throw new Error('لم يتم إعداد سجل الخزنة بعد.');
 
       const actorName = currentUserName();
@@ -1209,7 +1209,7 @@ export default function BanksPage() {
                 <tr key={bank.id} className="hover:bg-gray-50/50 transition">
                   <td className="p-3 font-black text-gray-900">{bank.name}</td>
                   <td className="p-3 font-bold text-gray-600">{Number(bank.opening_balance || 0).toLocaleString()} ج.م</td>
-                  <td className="p-3 font-black text-emerald-600">{getBankLedgerBalance(bank).toLocaleString()} ج.م</td>
+                  <td className={`p-3 font-black ${getBankLedgerBalance(bank) < 0 ? 'text-red-600' : 'text-emerald-600'}`}>{getBankLedgerBalance(bank).toLocaleString()} ج.م</td>
                   {/* <td className="p-3 text-xs text-gray-500">{bank.notes || '-'}</td> */}
                   <td className="p-3 text-xs font-bold text-gray-700">{bank.actor_name || 'غير معروف'}</td>
                   <td className="p-3 text-center">
