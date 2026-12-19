@@ -385,9 +385,20 @@ export default function ProductionStockPage() {
   const adjustmentMutation = useMutation({
     mutationFn: async () => {
       const product = adjustmentModal.product;
-      const quantity = roundQuantity(adjustmentQuantity);
       if (!product) throw new Error('اختر المنتج أولاً');
-      if (!Number.isFinite(quantity) || quantity === 0) throw new Error('أدخل كمية تسوية صحيحة لا تقل عن 0.001');
+      const bagWeightKg = getValidBagWeightKg(product.bagWeightKg);
+      let quantity;
+      if (bagWeightKg !== null) {
+        const bagCount = Number(adjustmentQuantity);
+        if (adjustmentQuantity === '' || !Number.isSafeInteger(bagCount) || bagCount === 0) {
+          throw new Error('أدخل عدد شكاير صحيحًا غير صفري؛ استخدم السالب للخصم والموجب للإضافة.');
+        }
+        quantity = roundQuantity((bagCount * bagWeightKg) / 1000);
+        if (quantity === 0) throw new Error('وزن الشكاير أقل من دقة المخزون الحالية (0.001 طن).');
+      } else {
+        quantity = roundQuantity(adjustmentQuantity);
+        if (!Number.isFinite(quantity) || quantity === 0) throw new Error('أدخل كمية تسوية صحيحة لا تقل عن 0.001 طن');
+      }
 
       const newStock = addQuantities(product.stock, quantity);
       if (newStock < 0) throw new Error('لا يمكن أن تكون كمية المخزون أقل من صفر');
@@ -425,7 +436,19 @@ export default function ProductionStockPage() {
   const editStockMutation = useMutation({
     mutationFn: async () => {
       const product = editStockModal.product;
-      const nextStock = roundQuantity(editStockQuantity);
+      if (!product) throw new Error('اختر المنتج أولاً');
+      const bagWeightKg = getValidBagWeightKg(product.bagWeightKg);
+      let nextStock;
+      if (bagWeightKg !== null) {
+        const bagCount = Number(editStockQuantity);
+        if (editStockQuantity === '' || !Number.isSafeInteger(bagCount) || bagCount < 0) {
+          throw new Error('أدخل عدد شكاير صحيحًا يساوي صفرًا أو أكثر.');
+        }
+        nextStock = roundQuantity((bagCount * bagWeightKg) / 1000);
+        if (bagCount > 0 && nextStock === 0) throw new Error('وزن الشكاير أقل من دقة المخزون الحالية (0.001 طن).');
+      } else {
+        nextStock = roundQuantity(editStockQuantity);
+      }
       if (!product || !Number.isFinite(nextStock) || nextStock < 0) {
         throw new Error('أدخل كمية صحيحة لا تقل عن صفر');
       }
@@ -625,6 +648,22 @@ export default function ProductionStockPage() {
   const historyCurrentDisplay = historySummary
     ? getHistoryQuantityDisplay(historySummary.currentBalance, historyModal.product.bagWeightKg)
     : null;
+  const adjustmentUsesBags = getValidBagWeightKg(adjustmentModal.product?.bagWeightKg) !== null;
+  const adjustmentCurrentDisplay = adjustmentModal.product
+    ? getHistoryQuantityDisplay(adjustmentModal.product.stock, adjustmentModal.product.bagWeightKg)
+    : null;
+  const adjustmentBagCount = Number(adjustmentQuantity);
+  const adjustmentBagCountValid = adjustmentQuantity !== '' &&
+    Number.isSafeInteger(adjustmentBagCount) &&
+    adjustmentBagCount !== 0;
+  const editStockUsesBags = getValidBagWeightKg(editStockModal.product?.bagWeightKg) !== null;
+  const editStockCurrentDisplay = editStockModal.product
+    ? getHistoryQuantityDisplay(editStockModal.product.stock, editStockModal.product.bagWeightKg)
+    : null;
+  const editStockBagCount = Number(editStockQuantity);
+  const editStockBagCountValid = editStockQuantity !== '' &&
+    Number.isSafeInteger(editStockBagCount) &&
+    editStockBagCount >= 0;
 
   return (
     <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-8" dir="rtl">
@@ -640,10 +679,13 @@ export default function ProductionStockPage() {
             <select
               required
               value={adjustmentModal.product?.id || ''}
-              onChange={(event) => setAdjustmentModal({
-                ...adjustmentModal,
-                product: inventoryList.find((item) => item.id === event.target.value) || null,
-              })}
+              onChange={(event) => {
+                setAdjustmentModal({
+                  ...adjustmentModal,
+                  product: inventoryList.find((item) => item.id === event.target.value) || null,
+                });
+                setAdjustmentQuantity('');
+              }}
               className="w-full border border-gray-200 p-3 rounded-xl text-sm bg-white text-black"
             >
               <option value="">-- اختر المنتج --</option>
@@ -652,16 +694,43 @@ export default function ProductionStockPage() {
               ))}
             </select>
             <p className="text-sm font-bold text-gray-700">{adjustmentModal.product?.product_name}</p>
-            <p className="text-xs text-gray-500">الرصيد الحالي: {formatQuantity(adjustmentModal.product?.stock || 0)}</p>
-            <input
-              required
-              type="number"
-              step="0.001"
-              value={adjustmentQuantity}
-              onChange={(event) => setAdjustmentQuantity(event.target.value)}
-              placeholder="كمية التسوية (+ / -)"
-              className="w-full border border-amber-200 p-3 rounded-xl text-sm bg-white text-black"
-            />
+            {adjustmentModal.product && adjustmentCurrentDisplay && (
+              <p className="text-xs text-gray-500">
+                الرصيد الحالي:{' '}
+                {adjustmentCurrentDisplay.bagLabel
+                  ? `${adjustmentCurrentDisplay.bagLabel} (${adjustmentCurrentDisplay.tonLabel})`
+                  : adjustmentCurrentDisplay.tonLabel}
+              </p>
+            )}
+            {adjustmentUsesBags && (
+              <p className="text-xs font-bold text-gray-600">
+                وزن الشيكارة: {formatQuantity(adjustmentModal.product.bagWeightKg)} كجم
+              </p>
+            )}
+            {adjustmentModal.product && (
+              <label className="block text-xs font-bold text-gray-700">
+                {adjustmentUsesBags ? 'عدد الشكاير (+ للإضافة، - للخصم)' : 'كمية التسوية بالطن (+ / -)'}
+                <input
+                  required
+                  type="number"
+                  step={adjustmentUsesBags ? '1' : '0.001'}
+                  value={adjustmentQuantity}
+                  onChange={(event) => setAdjustmentQuantity(event.target.value)}
+                  placeholder={adjustmentUsesBags ? 'عدد صحيح موجب أو سالب' : 'كمية التسوية بالطن'}
+                  className="mt-1 w-full border border-amber-200 p-3 rounded-xl text-sm bg-white text-black"
+                />
+              </label>
+            )}
+            {adjustmentModal.product && adjustmentUsesBags && adjustmentBagCountValid && (
+              <p className="text-[11px] font-bold text-emerald-700">
+                {adjustmentBagCount} × {formatQuantity(adjustmentModal.product.bagWeightKg)} كجم ={' '}
+                {formatQuantity(adjustmentBagCount * adjustmentModal.product.bagWeightKg)} كجم ={' '}
+                {formatQuantity(roundQuantity((adjustmentBagCount * adjustmentModal.product.bagWeightKg) / 1000))} طن
+              </p>
+            )}
+            {adjustmentModal.product && !adjustmentUsesBags && (
+              <p className="text-[11px] font-bold text-amber-700">وزن الشيكارة غير مسجل أو غير موحّد؛ أدخل التسوية بالطن.</p>
+            )}
             <div className="flex gap-3">
               <button type="button" onClick={() => setAdjustmentModal({ isOpen: false, product: null })} className="flex-1 bg-gray-100 text-gray-700 p-3 rounded-xl text-sm font-bold">إلغاء</button>
               <button type="submit" disabled={adjustmentMutation.isPending} className="flex-1 bg-amber-600 hover:bg-amber-700 text-white p-3 rounded-xl text-sm font-bold disabled:opacity-50">
@@ -686,16 +755,39 @@ export default function ProductionStockPage() {
               <button type="button" onClick={() => setEditStockModal({ isOpen: false, product: null })} className="text-gray-400 hover:text-gray-700 text-xl">✕</button>
             </div>
             <p className="text-sm font-bold text-gray-700">{editStockModal.product.product_name}</p>
-            <p className="text-xs text-gray-500">الكمية الحالية: {formatQuantity(editStockModal.product.stock)} طن</p>
-            <input
-              type="number"
-              min="0"
-              step="0.001"
-              value={editStockQuantity}
-              onChange={(event) => setEditStockQuantity(event.target.value)}
-              className="w-full border border-gray-200 p-3 rounded-xl text-sm bg-white text-black"
-              required
-            />
+            <p className="text-xs text-gray-500">
+              الكمية الحالية:{' '}
+              {editStockCurrentDisplay.bagLabel
+                ? `${editStockCurrentDisplay.bagLabel} (${editStockCurrentDisplay.tonLabel})`
+                : editStockCurrentDisplay.tonLabel}
+            </p>
+            {editStockUsesBags && (
+              <p className="text-xs font-bold text-gray-600">
+                وزن الشيكارة: {formatQuantity(editStockModal.product.bagWeightKg)} كجم
+              </p>
+            )}
+            <label className="block text-xs font-bold text-gray-700">
+              {editStockUsesBags ? 'عدد الشكاير الموجود' : 'الكمية الجديدة بالطن'}
+              <input
+                type="number"
+                min="0"
+                step={editStockUsesBags ? '1' : '0.001'}
+                value={editStockQuantity}
+                onChange={(event) => setEditStockQuantity(event.target.value)}
+                className="mt-1 w-full border border-gray-200 p-3 rounded-xl text-sm bg-white text-black"
+                required
+              />
+            </label>
+            {editStockUsesBags && editStockBagCountValid && (
+              <p className="text-[11px] font-bold text-emerald-700">
+                {editStockBagCount} × {formatQuantity(editStockModal.product.bagWeightKg)} كجم ={' '}
+                {formatQuantity(editStockBagCount * editStockModal.product.bagWeightKg)} كجم ={' '}
+                {formatQuantity(roundQuantity((editStockBagCount * editStockModal.product.bagWeightKg) / 1000))} طن
+              </p>
+            )}
+            {!editStockUsesBags && (
+              <p className="text-[11px] font-bold text-amber-700">وزن الشيكارة غير مسجل أو غير موحّد؛ أدخل الكمية بالطن.</p>
+            )}
             <div className="flex gap-3">
               <button type="button" onClick={() => setEditStockModal({ isOpen: false, product: null })} className="flex-1 bg-gray-100 text-gray-700 p-3 rounded-xl text-sm font-bold">إلغاء</button>
               <button type="submit" disabled={editStockMutation.isPending} className="flex-1 bg-amber-600 hover:bg-amber-700 text-white p-3 rounded-xl text-sm font-bold">حفظ الكمية</button>
@@ -720,7 +812,10 @@ export default function ProductionStockPage() {
       <div className="flex justify-start">
         <button
           type="button"
-          onClick={() => setAdjustmentModal({ isOpen: true, product: null })}
+          onClick={() => {
+            setAdjustmentQuantity('');
+            setAdjustmentModal({ isOpen: true, product: null });
+          }}
           disabled={!filteredOrders.length}
           className="bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition disabled:opacity-50"
         >
@@ -844,7 +939,11 @@ export default function ProductionStockPage() {
                             type="button"
                             onClick={() => {
                               setEditStockModal({ isOpen: true, product: item });
-                              setEditStockQuantity(String(item.stock));
+                              setEditStockQuantity(item.bagWeightKg == null
+                                ? String(item.stock)
+                                : item.bagCountInfo.status === 'valid'
+                                  ? String(item.bagCountInfo.bagCount)
+                                  : '');
                             }}
                             className="bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-100 px-3 py-1 rounded-xl transition"
                           >
