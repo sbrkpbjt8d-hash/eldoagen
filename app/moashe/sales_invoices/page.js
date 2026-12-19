@@ -2,11 +2,23 @@
 import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
-import { addQuantities, roundQuantity } from '../../lib/quantity';
+import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { useReactToPrint } from 'react-to-print';
 const currentUserName = localStorage.getItem('userName') || 'مسؤول النظام';
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+const getRecipeBagWeightKg = (recipe) => {
+  if (!recipe.length) return null;
+  const bagWeightKg = Number(recipe[0].bag_weight_kg);
+  if (!Number.isFinite(bagWeightKg) || bagWeightKg <= 0) return null;
+  return recipe.every((item) => Number(item.bag_weight_kg) === bagWeightKg) ? bagWeightKg : null;
+};
+const hasValidBagDetails = (item) => (
+  Number.isSafeInteger(Number(item.bag_count)) &&
+  Number(item.bag_count) > 0 &&
+  Number.isFinite(Number(item.bag_weight_kg)) &&
+  Number(item.bag_weight_kg) > 0
+);
 
 export default function SalesInvoicesPage() {
   const queryClient = useQueryClient();
@@ -148,11 +160,13 @@ export default function SalesInvoicesPage() {
   allRecipes.forEach(item => {
     const name = item.product_name || item.name;
     if (name && !uniqueProductsMap[name]) {
+      const productRecipes = allRecipes.filter(recipe => (recipe.product_name || recipe.name) === name);
       const creditPrice = Number(item.selling_price ?? item.sellingPrice ?? item.price ?? 0);
       const storedCashPrice = Number(item.cash_price);
       uniqueProductsMap[name] = {
         cashPrice: Number.isFinite(storedCashPrice) && storedCashPrice > 0 ? storedCashPrice : creditPrice,
         creditPrice,
+        bagWeightKg: getRecipeBagWeightKg(productRecipes),
       };
     }
   });
@@ -195,18 +209,56 @@ export default function SalesInvoicesPage() {
 
   function handleAddProduct(productName) {
     if (!productName) return;
+    const prices = uniqueProductsMap[productName];
     const price = getProductPrice(productName);
-    
-    const existing = selectedProducts.find(p => p.name === productName);
+    const existing = selectedProducts.find((item) => (
+      item.name === productName && item.itemType !== 'material' && item.bag_count != null
+    ));
+
     if (existing) {
-      setSelectedProducts(selectedProducts.map(p => 
-        p.name === productName ? { ...p, qty: p.qty + 1 } : p
-      ));
-    } else {
-      setSelectedProducts([
-        ...selectedProducts,
-        { name: productName, price, qty: 1, note: '', itemKey: `product:${productName}` }
-      ]);
+      const storedWeight = Number(existing.bag_weight_kg);
+      const bagWeightKg = Number.isFinite(storedWeight) && storedWeight > 0
+        ? storedWeight
+        : prices?.bagWeightKg;
+      if (bagWeightKg == null) {
+        showToast(`وزن الشيكارة للمنتج "${productName}" غير مسجل أو غير موحّد.`, 'error');
+        return;
+      }
+
+      const currentCount = Number(existing.bag_count);
+      const nextCount = Number.isSafeInteger(currentCount) && currentCount > 0 ? currentCount + 1 : 1;
+      setSelectedProducts((items) => items.map((item) => (
+        item === existing
+          ? {
+            ...item,
+            bag_count: nextCount,
+            bag_weight_kg: bagWeightKg,
+            qty: roundQuantity((nextCount * bagWeightKg) / 1000),
+          }
+          : item
+      )));
+      return;
+    }
+
+    const bagWeightKg = prices?.bagWeightKg ?? null;
+    const legacyLineExists = editingInvoiceId && selectedProducts.some((item) => (
+      item.name === productName && item.itemType !== 'material' && item.bag_count == null
+    ));
+    const itemKey = legacyLineExists ? `product:${productName}:bags` : `product:${productName}`;
+    setSelectedProducts((items) => [
+      ...items,
+      {
+        name: productName,
+        price,
+        qty: bagWeightKg === null ? 0 : roundQuantity(bagWeightKg / 1000),
+        bag_count: bagWeightKg === null ? '' : 1,
+        bag_weight_kg: bagWeightKg,
+        note: '',
+        itemKey,
+      },
+    ]);
+    if (bagWeightKg === null) {
+      showToast(`لا يمكن بيع "${productName}": وزن الشيكارة غير مسجل أو غير صالح أو غير موحّد.`, 'error');
     }
   }
 
@@ -256,6 +308,23 @@ export default function SalesInvoicesPage() {
     (p.itemKey || p.name) === productName ? { ...p, qty: isNaN(val) || val < 0 ? 0 : val } : p
   ));
 }
+
+  function handleBagCountChange(itemKey, bagCount) {
+    const countValue = Number(bagCount);
+    setSelectedProducts((items) => items.map((item) => {
+      if ((item.itemKey || item.name) !== itemKey) return item;
+      const bagWeightKg = Number(item.bag_weight_kg);
+      const hasValidCount = bagCount !== '' && Number.isSafeInteger(countValue) && countValue > 0;
+      const hasValidWeight = Number.isFinite(bagWeightKg) && bagWeightKg > 0;
+      return {
+        ...item,
+        bag_count: bagCount,
+        qty: hasValidCount && hasValidWeight
+          ? roundQuantity((countValue * bagWeightKg) / 1000)
+          : 0,
+      };
+    }));
+  }
 
   function handlePriceChange(itemKey, price) {
     const val = parseFloat(price);
@@ -333,6 +402,17 @@ export default function SalesInvoicesPage() {
       const invoiceCustomerName = customerType === 'walk-in'
         ? (walkInName.trim() || 'عميل فوري')
         : (customers.find(c => c.id === selectedCustomer)?.name || 'عميل مسجل');
+      const invoiceItems = selectedProducts.map((item) => {
+        if (item.itemType === 'material' || item.bag_count == null) return item;
+        const bagCount = Number(item.bag_count);
+        const bagWeightKg = Number(item.bag_weight_kg);
+        return {
+          ...item,
+          bag_count: bagCount,
+          bag_weight_kg: bagWeightKg,
+          qty: roundQuantity((bagCount * bagWeightKg) / 1000),
+        };
+      });
 
       if (editingInvoiceId && oldInvoiceItems.length > 0) {
         for (const oldProd of oldInvoiceItems) {
@@ -398,7 +478,7 @@ export default function SalesInvoicesPage() {
         sales_agent_id: invoiceSalesAgentId,
         sales_agent_name: invoiceSalesAgentName,
         sales_agent_region: invoiceSalesAgentRegion,
-        items: selectedProducts,
+        items: invoiceItems,
         sub_total: subTotal,
         discount,
         total_amount: netTotal,
@@ -433,7 +513,7 @@ export default function SalesInvoicesPage() {
             new_data: {
               customer_name: customerName,
               payment_type: paymentType,
-              items: selectedProducts,
+              items: invoiceItems,
               sub_total: subTotal,
               discount: discount,
               total_amount: netTotal
@@ -706,12 +786,47 @@ const deleteInvoiceMutation = useMutation({
         showToast(`⚠️ المنتج "${prod.name}" ليس له تركيبة/وصفة مسجلة، لا يمكن إتمام البيع!`, 'error');
         return;
       }
+
+      const isLegacyTonItem = editingInvoiceId && prod.bag_count == null;
+      if (isLegacyTonItem) continue;
+
+      if (getRecipeBagWeightKg(prodRecipe) === null) {
+        showToast(`لا يمكن حفظ الفاتورة: وزن شيكارة المنتج "${prod.name}" مفقود أو غير صالح أو غير موحّد في سطور التركيبة.`, 'error');
+        return;
+      }
+
+      const bagCount = Number(prod.bag_count);
+      const bagWeightKg = Number(prod.bag_weight_kg);
+      if (!Number.isSafeInteger(bagCount) || bagCount <= 0) {
+        showToast(`أدخل عدد شكاير صحيحًا وموجبًا للمنتج "${prod.name}".`, 'error');
+        return;
+      }
+      if (!Number.isFinite(bagWeightKg) || bagWeightKg <= 0) {
+        showToast(`وزن الشيكارة للمنتج "${prod.name}" غير صالح. حدّث بيانات المنتج أولًا.`, 'error');
+        return;
+      }
+
+      const expectedQuantity = roundQuantity((bagCount * bagWeightKg) / 1000);
+      if (!Number.isFinite(Number(prod.qty)) || Number(prod.qty) <= 0 || roundQuantity(prod.qty) !== expectedQuantity) {
+        showToast(`كمية الطن للمنتج "${prod.name}" غير متوافقة مع عدد الشكاير ووزنها. أعد إدخال العدد.`, 'error');
+        return;
+      }
     }
 
     const title = editingInvoiceId ? 'تأكيد تعديل الفاتورة' : 'تأكيد إصدار الفاتورة';
-    const message = editingInvoiceId 
+    const invoiceActionMessage = editingInvoiceId
       ? `هل تريد حفظ التعديلات على الفاتورة (${paymentType === 'credit' ? 'آجل' : 'كاش'}) بالقيمة (${netTotal.toLocaleString()} ج.م) وتحديث المخازن وحساب العميل؟`
       : `هل أنت متأكد من حفظ الفاتورة (${paymentType === 'credit' ? 'آجل وتسجيل مديونية على العميل' : 'كاش'}) بقيمة صافية (${netTotal.toLocaleString()} ج.م)؟`;
+    const bagItemsSummary = selectedProducts
+      .filter((item) => item.itemType !== 'material' && hasValidBagDetails(item))
+      .map((item) => {
+        const totalKg = Number(item.bag_count) * Number(item.bag_weight_kg);
+        const quantityTons = Number(item.qty);
+        const unitPrice = Number(item.price || 0);
+        return `${item.name}: ${item.bag_count} × ${formatQuantity(item.bag_weight_kg)} كجم = ${formatQuantity(totalKg)} كجم = ${formatQuantity(quantityTons)} طن؛ ${unitPrice.toLocaleString()} ج.م/طن × ${formatQuantity(quantityTons)} طن = ${roundMoney(unitPrice * quantityTons).toLocaleString()} ج.م`;
+      })
+      .join('\n');
+    const message = bagItemsSummary ? `${invoiceActionMessage}\n\n${bagItemsSummary}` : invoiceActionMessage;
 
     setConfirmModal({
       show: true,
@@ -807,7 +922,7 @@ const deleteInvoiceMutation = useMutation({
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4 text-center">
             <h3 className="text-lg font-black text-gray-900">{confirmModal.title}</h3>
-            <p className="text-xs text-gray-600 leading-relaxed">{confirmModal.message}</p>
+            <p className="text-xs text-gray-600 leading-relaxed whitespace-pre-line max-h-[60vh] overflow-y-auto">{confirmModal.message}</p>
             <div className="flex justify-center gap-3 pt-2">
               <button
                 onClick={confirmModal.onConfirm}
@@ -884,21 +999,35 @@ const deleteInvoiceMutation = useMutation({
                     <tr>
                       <th className="p-2.5">المنتج</th>
                       <th className="p-2.5">السعر</th>
-                      <th className="p-2.5">الكمية</th>
+                      <th className="p-2.5">الكمية / الشكاير</th>
                       <th className="p-2.5">ملاحظة</th>
                       <th className="p-2.5">الإجمالي</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
-                    {Array.isArray(viewInvoiceModal.invoice.items) && viewInvoiceModal.invoice.items.map((it, i) => (
-                      <tr key={i}>
-                        <td className="p-2.5 font-bold text-gray-800">{it.name}</td>
-                        <td className="p-2.5 text-gray-600">{it.price} ج.م</td>
-                        <td className="p-2.5 text-gray-600 font-bold">{it.qty}</td>
-                        <td className="p-2.5 text-gray-500">{it.note || '-'}</td>
-                        <td className="p-2.5 font-bold text-emerald-600">{roundMoney(it.price * it.qty).toLocaleString()} ج.م</td>
-                      </tr>
-                    ))}
+                    {Array.isArray(viewInvoiceModal.invoice.items) && viewInvoiceModal.invoice.items.map((it, i) => {
+                      const quantity = Number(it.qty || 0);
+                      const price = Number(it.price || 0);
+                      const safeQuantity = Number.isFinite(quantity) ? quantity : 0;
+                      const safePrice = Number.isFinite(price) ? price : 0;
+                      const hasBagDetails = hasValidBagDetails(it);
+                      const quantityText = hasBagDetails
+                        ? `${it.bag_count} × ${formatQuantity(it.bag_weight_kg)} كجم = ${formatQuantity(Number(it.bag_count) * Number(it.bag_weight_kg))} كجم = ${formatQuantity(safeQuantity)} طن`
+                        : it.itemType === 'material'
+                          ? formatQuantity(safeQuantity)
+                          : `${formatQuantity(safeQuantity)} طن`;
+                      return (
+                        <tr key={i}>
+                          <td className="p-2.5 font-bold text-gray-800">{it.name}</td>
+                          <td className="p-2.5 text-gray-600">
+                            {safePrice.toLocaleString()} {it.itemType === 'material' ? 'ج.م/وحدة' : 'ج.م/طن'}
+                          </td>
+                          <td className="p-2.5 text-gray-600 font-bold">{quantityText}</td>
+                          <td className="p-2.5 text-gray-500">{it.note || '-'}</td>
+                          <td className="p-2.5 font-bold text-emerald-600">{roundMoney(safePrice * safeQuantity).toLocaleString()} ج.م</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1120,7 +1249,14 @@ const deleteInvoiceMutation = useMutation({
                         }}
                         className="block w-full px-4 py-2.5 text-right text-xs font-bold text-gray-800 hover:bg-emerald-50"
                       >
-                        {productName} <span className="font-normal text-emerald-700">({getProductPrice(productName).toLocaleString()} ج.م)</span>
+                        {productName}
+                        <span className="font-normal text-emerald-700">
+                          {' '}({getProductPrice(productName).toLocaleString()} ج.م/طن
+                          {' · وزن الشيكارة: '}
+                          {uniqueProductsMap[productName]?.bagWeightKg == null
+                            ? 'غير مسجل أو غير موحّد'
+                            : `${formatQuantity(uniqueProductsMap[productName].bagWeightKg)} كجم`})
+                        </span>
                       </button>
                     )) : <p className="p-3 text-xs text-gray-400">لا يوجد منتج بهذا الاسم.</p>}
                   </div>
@@ -1171,8 +1307,8 @@ const deleteInvoiceMutation = useMutation({
                   <tr>
                     <th className="p-3">المنتج</th>
                     <th className="p-3">{paymentType === 'cash' ? 'سعر الكاش' : 'سعر الآجل'}</th>
-                    <th className="p-3">الكمية</th>
-                      <th className="p-3">ملاحظة</th>
+                    <th className="p-3">عدد الشكاير / الكمية</th>
+                    <th className="p-3">ملاحظة</th>
                     <th className="p-3">الإجمالي</th>
                     <th className="p-3 text-center">حذف</th>
                   </tr>
@@ -1180,28 +1316,74 @@ const deleteInvoiceMutation = useMutation({
                 <tbody className="divide-y divide-gray-100">
                   {selectedProducts.map((p, index) => {
                     const itemKey = p.itemKey || p.name;
+                    const isLegacyTonItem = editingInvoiceId && p.itemType !== 'material' && p.bag_count == null;
+                    const isBagProduct = p.itemType !== 'material' && !isLegacyTonItem;
+                    const hasValidWeight = Number.isFinite(Number(p.bag_weight_kg)) && Number(p.bag_weight_kg) > 0;
+                    const hasValidBagCount = Number.isSafeInteger(Number(p.bag_count)) && Number(p.bag_count) > 0;
+                    const lineTotal = roundMoney(Number(p.price || 0) * Number(p.qty || 0));
                     return (
                     <tr key={itemKey || index}>
-                      <td className="p-3 font-bold text-gray-800">{p.itemType === 'material' ? 'خامة: ' : 'منتج: '}{p.name}</td>
+                      <td className="p-3 font-bold text-gray-800">
+                        {p.itemType === 'material' ? 'خامة: ' : 'منتج: '}{p.name}
+                        {isBagProduct && (
+                          <span className={`mt-1 block text-[10px] ${hasValidWeight ? 'font-normal text-gray-500' : 'font-bold text-red-600'}`}>
+                            {hasValidWeight
+                              ? `وزن الشيكارة: ${formatQuantity(p.bag_weight_kg)} كجم`
+                              : 'وزن الشيكارة غير مسجل أو غير صالح أو غير موحّد'}
+                          </span>
+                        )}
+                        {isLegacyTonItem && (
+                          <span className="mt-1 block text-[10px] font-normal text-gray-500">فاتورة قديمة - الكمية بالطن</span>
+                        )}
+                      </td>
                       <td className="p-3 text-gray-600">
                         <input
                           type="number"
                           step="any"
                           min="0"
-                          value={p.price}
+                          value={p.price ?? ''}
                           onChange={(e) => handlePriceChange(itemKey, e.target.value)}
                           className="w-24 bg-gray-50 border border-gray-200 rounded-xl px-2 py-1 text-xs font-bold text-center focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
+                        <span className="mt-1 block text-center text-[10px] text-gray-500">
+                          {p.itemType === 'material' ? 'ج.م/وحدة' : 'ج.م/طن'}
+                        </span>
                       </td>
                       <td className="p-3">
-                        <input
-                          type="number"
-                          step={p.itemType === 'material' ? 'any' : '0.001'}
-                          min={p.itemType === 'material' ? '0.0001' : '0.001'}
-                          value={p.qty}
-                          onChange={(e) => handleQtyChange(itemKey, e.target.value)}
-                          className="w-20 bg-gray-50 border border-gray-200 rounded-xl px-2 py-1 text-xs font-bold text-center focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
+                        {isBagProduct ? (
+                          <>
+                            <input
+                              type="number"
+                              step="1"
+                              min="1"
+                              value={p.bag_count ?? ''}
+                              onChange={(e) => handleBagCountChange(itemKey, e.target.value)}
+                              aria-label={`عدد شكاير ${p.name}`}
+                              className="w-20 bg-gray-50 border border-gray-200 rounded-xl px-2 py-1 text-xs font-bold text-center focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                            {hasValidBagCount && hasValidWeight ? (
+                              <span className="mt-1 block text-[10px] leading-relaxed text-gray-600">
+                                {p.bag_count} × {formatQuantity(p.bag_weight_kg)} كجم = {formatQuantity(Number(p.bag_count) * Number(p.bag_weight_kg))} كجم = {formatQuantity(p.qty)} طن
+                              </span>
+                            ) : (
+                              <span className="mt-1 block text-[10px] text-red-600">
+                                {hasValidWeight ? 'أدخل عدد شكاير صحيحًا وموجبًا' : 'لا يمكن حساب كمية الطن قبل تسجيل وزن صالح'}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            <input
+                              type="number"
+                              step={p.itemType === 'material' ? 'any' : '0.001'}
+                              min={p.itemType === 'material' ? '0.0001' : '0.001'}
+                              value={p.qty}
+                              onChange={(e) => handleQtyChange(itemKey, e.target.value)}
+                              className="w-20 bg-gray-50 border border-gray-200 rounded-xl px-2 py-1 text-xs font-bold text-center focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                            {isLegacyTonItem && <span className="mr-1 text-[10px] text-gray-500">طن</span>}
+                          </>
+                        )}
                       </td>
                       <td className="p-3">
                         <input
@@ -1212,7 +1394,14 @@ const deleteInvoiceMutation = useMutation({
                           className="w-36 bg-gray-50 border border-gray-200 rounded-xl px-2 py-1 text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </td>
-                      <td className="p-3 font-bold text-emerald-600">{(p.price * p.qty).toLocaleString()} ج.م</td>
+                      <td className="p-3 font-bold text-emerald-600">
+                        {lineTotal.toLocaleString()} ج.م
+                        {isBagProduct && hasValidBagCount && hasValidWeight && (
+                          <span className="mt-1 block text-[10px] font-normal text-gray-500">
+                            سعر الطن × {formatQuantity(p.qty)} طن
+                          </span>
+                        )}
+                      </td>
                       <td className="p-3 text-center">
                         <button
                           type="button"

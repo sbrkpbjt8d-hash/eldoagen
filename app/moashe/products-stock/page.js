@@ -7,6 +7,68 @@ import { moveManyToTrash } from '../../lib/moveToTrash';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
 import toast, { Toaster } from 'react-hot-toast';
 
+const getConsistentBagWeightKg = (productRecipes) => {
+  if (!productRecipes.length) return null;
+  const bagWeightKg = Number(productRecipes[0].bag_weight_kg);
+  if (!Number.isFinite(bagWeightKg) || bagWeightKg <= 0) return null;
+  return productRecipes.every((recipe) => Number(recipe.bag_weight_kg) === bagWeightKg)
+    ? bagWeightKg
+    : null;
+};
+
+const getBagCountInfo = (stockTons, bagWeightKg) => {
+  if (!Number.isFinite(bagWeightKg) || bagWeightKg <= 0) {
+    return { status: 'missing_weight', bagCount: null, rawBagCount: null };
+  }
+  const rawBagCount = (Number(stockTons) * 1000) / bagWeightKg;
+  if (!Number.isFinite(rawBagCount)) {
+    return { status: 'invalid_stock', bagCount: null, rawBagCount: null };
+  }
+  const roundedBagCount = Math.round(rawBagCount);
+  const isWholeBagCount = rawBagCount >= 0 && Math.abs(rawBagCount - roundedBagCount) <= 1e-9;
+  return {
+    status: isWholeBagCount ? 'valid' : 'non_integer',
+    bagCount: isWholeBagCount ? roundedBagCount : null,
+    rawBagCount,
+  };
+};
+
+const getRecordedBagCount = (value) => {
+  const bagCount = Number(value);
+  return Number.isSafeInteger(bagCount) && bagCount > 0 ? bagCount : null;
+};
+
+const getValidBagWeightKg = (value) => {
+  const bagWeightKg = Number(value);
+  return Number.isFinite(bagWeightKg) && bagWeightKg > 0 ? bagWeightKg : null;
+};
+
+const getHistoryQuantityDisplay = (quantityTons, bagWeightKg, recordedBagCount = null, showSign = false) => {
+  const numericTons = Number(quantityTons);
+  const safeTons = Number.isFinite(numericTons) ? numericTons : 0;
+  const tonLabel = showSign
+    ? `${safeTons < 0 ? '-' : '+'} ${formatQuantity(Math.abs(safeTons))} طن`
+    : `${formatQuantity(safeTons)} طن`;
+  if (safeTons < 0 && !showSign) return { bagLabel: null, tonLabel };
+
+  const sign = showSign ? (safeTons < 0 ? '-' : '+') : '';
+  const savedBagCount = getRecordedBagCount(recordedBagCount);
+  if (savedBagCount !== null) {
+    return { bagLabel: `${sign}${savedBagCount.toLocaleString()} شكاير`, tonLabel };
+  }
+
+  const countInfo = getBagCountInfo(Math.abs(safeTons), getValidBagWeightKg(bagWeightKg));
+  if (countInfo.status === 'missing_weight' || countInfo.status === 'invalid_stock') {
+    return { bagLabel: null, tonLabel };
+  }
+
+  const bagCount = countInfo.status === 'valid' ? countInfo.bagCount : countInfo.rawBagCount;
+  return {
+    bagLabel: `${sign}${formatQuantity(bagCount)} شكاير${countInfo.status === 'non_integer' ? ' ⚠️' : ''}`,
+    tonLabel,
+  };
+};
+
 export default function ProductionStockPage() {
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
@@ -96,6 +158,8 @@ export default function ProductionStockPage() {
       .filter(order => (order.product_name || order.name) === productName)
       .reduce((sum, order) => addQuantities(sum, order.batch_quantity || order.quantity), 0)));
     const productRecipes = recipes.filter(recipe => (recipe.product_name || recipe.name) === productName);
+    const bagWeightKg = getConsistentBagWeightKg(productRecipes);
+    const bagCountInfo = getBagCountInfo(stock, bagWeightKg);
     const recipeUnitCost = productRecipes.reduce((sum, recipe) => {
       const materialId = recipe.raw_material_id || recipe.material_id;
       const material = materials.find(record => record.id === materialId);
@@ -109,6 +173,8 @@ export default function ProductionStockPage() {
       id: item.id,
       product_name: productName,
       stock,
+      bagWeightKg,
+      bagCountInfo,
       unit_cost: stock > 0 ? totalCost / stock : recipeUnitCost,
       total_cost: totalCost,
     };
@@ -132,21 +198,28 @@ export default function ProductionStockPage() {
           .filter((item) => normalizeName(item.name || item.product_name) === productName)
           .map((item) => ({
             quantity: roundQuantity(item.qty || 0),
+            bagCount: getRecordedBagCount(item.bag_count),
             total: Number(item.price || 0) * Number(item.qty || 0),
           }));
       });
 
+      const recordedBagCount = productSales.reduce((sum, sale) => sum + (sale.bagCount || 0), 0);
+      const salesWithoutBagCount = productSales.filter((sale) => sale.bagCount == null).length;
       return {
         ...product,
         salesCount: productSales.length,
         soldQuantity: productSales.reduce((sum, sale) => addQuantities(sum, sale.quantity), 0),
         salesTotal: productSales.reduce((sum, sale) => sum + sale.total, 0),
+        recordedBagCount,
+        salesWithoutBagCount,
       };
     })
     .filter((product) => String(product.product_name || '').toLowerCase().includes(salesSearchTerm.toLowerCase().trim()));
 
   const salesSummaryQuantity = salesSummary.reduce((sum, product) => addQuantities(sum, product.soldQuantity), 0);
   const salesSummaryTotal = salesSummary.reduce((sum, product) => sum + product.salesTotal, 0);
+  const salesSummaryRecordedBagCount = salesSummary.reduce((sum, product) => sum + product.recordedBagCount, 0);
+  const salesSummaryWithoutBagCount = salesSummary.reduce((sum, product) => sum + product.salesWithoutBagCount, 0);
 
   const getMovementTimestamp = (value) => {
     const date = new Date(value);
@@ -222,6 +295,8 @@ export default function ProductionStockPage() {
         type: Number(transaction.quantity || 0) >= 0 ? 'إضافة' : 'سحب',
         title: transaction.title || 'حركة مخزن منتجات',
         quantity: roundQuantity(transaction.quantity || 0),
+        bagCount: getRecordedBagCount(transaction.bag_count),
+        bagWeightKg: getValidBagWeightKg(transaction.bag_weight_kg),
         customerName: getStockMovementCustomer(transaction, product),
         actor: transaction.actor_name || 'غير معروف',
         notes: transaction.notes || '-',
@@ -297,6 +372,8 @@ export default function ProductionStockPage() {
           invoiceNumber: invoice.invoice_number || invoice.id.slice(-6),
           customer: invoice.customer_name || 'عميل فوري',
           quantity: Number(item.qty || 0),
+          bagCount: getRecordedBagCount(item.bag_count),
+          bagWeightKg: getValidBagWeightKg(item.bag_weight_kg),
           unitPrice: Number(item.price || 0),
           total: Number(item.price || 0) * Number(item.qty || 0),
           date: invoice.created,
@@ -531,6 +608,23 @@ export default function ProductionStockPage() {
   // حساب الإجماليات للمنتجات المصفاة
   const totalQuantity = filteredOrders.reduce((sum, item) => addQuantities(sum, item.stock), 0);
   const totalCostSum = filteredOrders.reduce((sum, item) => sum + item.total_cost, 0);
+  const totalBagCount = filteredOrders.reduce((sum, item) => (
+    sum + (item.bagCountInfo.status === 'valid' ? item.bagCountInfo.bagCount : 0)
+  ), 0);
+  const productsWithoutBagCount = filteredOrders.filter((item) => item.bagCountInfo.status !== 'valid').length;
+  const historySummary = historyModal.product ? getProductHistorySummary(historyModal.product) : null;
+  const historyOpeningDisplay = historySummary
+    ? getHistoryQuantityDisplay(historySummary.openingBalance, historyModal.product.bagWeightKg)
+    : null;
+  const historyAdditionsDisplay = historySummary
+    ? getHistoryQuantityDisplay(historySummary.additions, historyModal.product.bagWeightKg)
+    : null;
+  const historyWithdrawalsDisplay = historySummary
+    ? getHistoryQuantityDisplay(historySummary.withdrawals, historyModal.product.bagWeightKg)
+    : null;
+  const historyCurrentDisplay = historySummary
+    ? getHistoryQuantityDisplay(historySummary.currentBalance, historyModal.product.bagWeightKg)
+    : null;
 
   return (
     <div className="p-4 md:p-8 max-w-6xl mx-auto space-y-8" dir="rtl">
@@ -640,6 +734,12 @@ export default function ProductionStockPage() {
           <div>
             <p className="text-xs font-bold text-gray-400">إجمالي الكميات المتوفرة</p>
             <h3 className="text-xl font-black text-emerald-700 mt-1">{formatQuantity(totalQuantity)} طن </h3>
+            <p className="mt-1 text-sm font-bold text-blue-700">إجمالي الشكاير: {totalBagCount.toLocaleString()}</p>
+            {productsWithoutBagCount > 0 && (
+              <p className="mt-1 text-[10px] font-bold text-amber-700">
+                لم تُحتسب شكاير {productsWithoutBagCount} منتج: وزن غير محدد أو رصيد لا يطابق عددًا صحيحًا.
+              </p>
+            )}
           </div>
           <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl font-bold">📦</div>
         </div>
@@ -677,6 +777,7 @@ export default function ProductionStockPage() {
                   <tr className="border-b text-xs text-gray-500 bg-gray-50">
                     <th className="p-3 font-bold">اسم المنتج</th>
                     <th className="p-3 font-bold">الكمية المتوفرة بالمخزن</th>
+                    <th className="p-3 font-bold">عدد الشكاير</th>
                     <th className="p-3 font-bold">تكلفة الوحدة</th>
                     <th className="p-3 font-bold">إجمالي التكلفة</th>
                     <th className="p-3 font-bold">إجراءات</th>
@@ -687,6 +788,32 @@ export default function ProductionStockPage() {
                     <tr key={item.id} className="hover:bg-gray-50/50 transition">
                       <td className="p-3 font-black text-gray-900">{item.product_name}</td>
                       <td className="p-3 font-bold text-emerald-700">{formatQuantity(item.stock)}</td>
+                      <td className="p-3 font-bold text-blue-700">
+                        {item.bagCountInfo.status === 'valid' ? (
+                          <>
+                            {item.bagCountInfo.bagCount.toLocaleString()} شيكارة
+                            <span className="mt-1 block text-[10px] font-normal text-gray-500">
+                              وزن الشيكارة: {formatQuantity(item.bagWeightKg)} كجم
+                            </span>
+                          </>
+                        ) : item.bagCountInfo.status === 'non_integer' ? (
+                          <>
+                            {formatQuantity(item.bagCountInfo.rawBagCount)} شيكارة (غير صحيح)
+                            <span className="mt-1 block text-[10px] font-bold text-red-600">
+                              الرصيد لا يساوي عددًا صحيحًا من الشكاير
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            غير محدد
+                            <span className="mt-1 block text-[10px] font-bold text-amber-700">
+                              {item.bagCountInfo.status === 'missing_weight'
+                                ? 'وزن الشيكارة مفقود أو غير صالح أو غير موحّد'
+                                : 'رصيد المخزون غير صالح لحساب الشكاير'}
+                            </span>
+                          </>
+                        )}
+                      </td>
                       <td className="p-3 font-bold text-amber-700">{item.unit_cost.toLocaleString('ar-EG', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ج.م</td>
                       <td className="p-3 font-bold text-gray-700">{item.total_cost.toLocaleString()} ج.م</td>
                       <td className="p-3">
@@ -779,7 +906,14 @@ export default function ProductionStockPage() {
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 border-b border-gray-100">
           <div className="rounded-xl bg-gray-50 p-3 text-xs font-bold text-gray-600">المنتجات الظاهرة: <span className="text-gray-900">{salesSummary.length}</span></div>
           <div className="rounded-xl bg-blue-50 p-3 text-xs font-bold text-blue-700">إجمالي الكمية المباعة: <span className="font-black">{formatQuantity(salesSummaryQuantity)}</span></div>
-          {/* <div className="rounded-xl bg-emerald-50 p-3 text-xs font-bold text-emerald-700">إجمالي قيمة المبيعات: <span className="font-black">{salesSummaryTotal.toLocaleString()} ج.م</span></div> */}
+          <div className="rounded-xl bg-indigo-50 p-3 text-xs font-bold text-indigo-700">
+            الشكاير المسجلة: <span className="font-black">{salesSummaryRecordedBagCount.toLocaleString()}</span>
+            {salesSummaryWithoutBagCount > 0 && (
+              <span className="mt-1 block text-[10px] text-amber-700">
+                {salesSummaryWithoutBagCount} صنف مبيع قديم بلا عدد شكاير مسجل
+              </span>
+            )}
+          </div>
         </div>
         <div className="overflow-x-auto p-4">
           <table className="w-full text-right text-xs">
@@ -788,6 +922,7 @@ export default function ProductionStockPage() {
                 <th className="p-3">المنتج</th>
                 <th className="p-3">عدد الفواتير</th>
                 <th className="p-3">إجمالي الكمية المباعة</th>
+                <th className="p-3">عدد الشكاير المسجل</th>
                 {/* <th className="p-3">إجمالي المبيعات</th> */}
                 <th className="p-3">الرصيد الحالي</th>
               </tr>
@@ -798,6 +933,20 @@ export default function ProductionStockPage() {
                   <td className="p-3 font-black text-gray-900">{product.product_name}</td>
                   <td className="p-3 font-bold text-blue-700">{product.salesCount.toLocaleString()}</td>
                   <td className="p-3 font-black text-red-700">{formatQuantity(product.soldQuantity)}</td>
+                  <td className="p-3 font-bold text-indigo-700">
+                    {product.salesCount === 0 ? '—' : product.recordedBagCount > 0 ? (
+                      <>
+                        {product.recordedBagCount.toLocaleString()} شيكارة
+                        {product.salesWithoutBagCount > 0 && (
+                          <span className="mt-1 block text-[10px] font-bold text-amber-700">
+                            {product.salesWithoutBagCount} بيع قديم بلا عدد مسجل
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="text-amber-700">غير محدد - لا يوجد عدد محفوظ بالفواتير القديمة</span>
+                    )}
+                  </td>
                   {/* <td className="p-3 font-black text-emerald-700">{product.salesTotal.toLocaleString()} ج.م</td> */}
                   <td className="p-3 font-bold text-indigo-700">{formatQuantity(product.stock)}</td>
                 </tr>
@@ -839,19 +988,23 @@ export default function ProductionStockPage() {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                 <p className="text-[10px] font-bold text-slate-700">رصيد أول المدة</p>
-                <p className="mt-1 text-base font-black text-slate-700">{formatQuantity(getProductHistorySummary(historyModal.product).openingBalance)} طن</p>
+                <p className="mt-1 text-base font-black text-slate-700">{historyOpeningDisplay.bagLabel || historyOpeningDisplay.tonLabel}</p>
+                {historyOpeningDisplay.bagLabel && <p className="text-[10px] text-slate-500">{historyOpeningDisplay.tonLabel}</p>}
               </div>
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3">
                 <p className="text-[10px] font-bold text-emerald-700">إجمالي الإيداعات</p>
-                <p className="mt-1 text-base font-black text-emerald-700">{formatQuantity(getProductHistorySummary(historyModal.product).additions)} طن</p>
+                <p className="mt-1 text-base font-black text-emerald-700">{historyAdditionsDisplay.bagLabel || historyAdditionsDisplay.tonLabel}</p>
+                {historyAdditionsDisplay.bagLabel && <p className="text-[10px] text-emerald-700/70">{historyAdditionsDisplay.tonLabel}</p>}
               </div>
               <div className="rounded-2xl border border-red-200 bg-red-50 p-3">
                 <p className="text-[10px] font-bold text-red-700">إجمالي المسحوبات</p>
-                <p className="mt-1 text-base font-black text-red-700">{formatQuantity(getProductHistorySummary(historyModal.product).withdrawals)} طن</p>
+                <p className="mt-1 text-base font-black text-red-700">{historyWithdrawalsDisplay.bagLabel || historyWithdrawalsDisplay.tonLabel}</p>
+                {historyWithdrawalsDisplay.bagLabel && <p className="text-[10px] text-red-700/70">{historyWithdrawalsDisplay.tonLabel}</p>}
               </div>
               <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3">
                 <p className="text-[10px] font-bold text-blue-700">الرصيد الحالي</p>
-                <p className="mt-1 text-base font-black text-blue-700">{formatQuantity(getProductHistorySummary(historyModal.product).currentBalance)} طن</p>
+                <p className="mt-1 text-base font-black text-blue-700">{historyCurrentDisplay.bagLabel || historyCurrentDisplay.tonLabel}</p>
+                {historyCurrentDisplay.bagLabel && <p className="text-[10px] text-blue-700/70">{historyCurrentDisplay.tonLabel}</p>}
               </div>
             </div>
 
@@ -873,53 +1026,72 @@ export default function ProductionStockPage() {
                     <th className="p-3">نوع الحركة</th>
                     <th className="p-3">البيان</th>
                     <th className="p-3">العميل</th>
-                    <th className="p-3">الكمية</th>
+                    <th className="p-3">الكمية (طن / شكاير)</th>
                     <th className="p-3">رصيد المخزن بعد الحركة</th>
                     <th className="p-3">بواسطة</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y">
-                  {getProductHistory(historyModal.product).length ? getProductHistory(historyModal.product).map(item => (
-                    <tr key={item.id} className="hover:bg-gray-50">
-                      <td className="p-3 text-gray-600">{formatMovementDate(item.date)}</td>
-                      <td className={`p-3 font-black ${item.quantity >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{item.type}</td>
-                      <td className="p-3 font-bold text-blue-700">{item.title}<div className="text-[10px] text-gray-500 mt-1">{item.notes}</div></td>
-                      <td className="p-3 font-bold text-violet-700">{item.customerName || '—'}</td>
-                      <td className={`p-3 font-black ${item.quantity >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{item.quantity >= 0 ? '+' : '-'} {formatQuantity(Math.abs(item.quantity))} طن</td>
-                      <td className="p-3 font-black text-indigo-700">{formatQuantity(item.balance)} طن</td>
-                      <td className="p-3 font-bold text-gray-700">
-                        <div>{item.actor}</div>
-                        <div className="flex gap-2 mt-2 whitespace-nowrap">
-                          {item.editable && (
+                  {getProductHistory(historyModal.product).length ? getProductHistory(historyModal.product).map(item => {
+                    const displayWeight = item.bagWeightKg || historyModal.product.bagWeightKg;
+                    const movementDisplay = getHistoryQuantityDisplay(item.quantity, displayWeight, item.bagCount, true);
+                    const balanceDisplay = getHistoryQuantityDisplay(item.balance, displayWeight);
+                    return (
+                      <tr key={item.id} className="hover:bg-gray-50">
+                        <td className="p-3 text-gray-600">{formatMovementDate(item.date)}</td>
+                        <td className={`p-3 font-black ${item.quantity >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{item.type}</td>
+                        <td className="p-3 font-bold text-blue-700">{item.title}<div className="text-[10px] text-gray-500 mt-1">{item.notes}</div></td>
+                        <td className="p-3 font-bold text-violet-700">{item.customerName || '—'}</td>
+                        <td className={`p-3 font-black ${item.quantity >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                          {movementDisplay.bagLabel ? (
+                            <>
+                              {movementDisplay.bagLabel}
+                              <span className="mt-1 block text-[10px] font-normal text-gray-500">{movementDisplay.tonLabel}</span>
+                            </>
+                          ) : movementDisplay.tonLabel}
+                        </td>
+                        <td className="p-3 font-black text-indigo-700">
+                          {balanceDisplay.bagLabel ? (
+                            <>
+                              {balanceDisplay.bagLabel}
+                              <span className="mt-1 block text-[10px] font-normal text-gray-500">{balanceDisplay.tonLabel}</span>
+                            </>
+                          ) : balanceDisplay.tonLabel}
+                        </td>
+                        <td className="p-3 font-bold text-gray-700">
+                          <div>{item.actor}</div>
+                          <div className="flex gap-2 mt-2 whitespace-nowrap">
+                            {item.editable && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHistoryEditModal({ isOpen: true, item, product: historyModal.product });
+                                  setHistoryEditQuantity(String(item.quantity));
+                                }}
+                                className="text-amber-700 hover:text-amber-900 font-bold"
+                              >
+                                تعديل الكمية
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
-                                setHistoryEditModal({ isOpen: true, item, product: historyModal.product });
-                                setHistoryEditQuantity(String(item.quantity));
+                                setDeleteConfirmModal({
+                                  isOpen: true,
+                                  title: 'حذف حركة المخزن',
+                                  message: 'هل تريد حذف هذه الحركة وتحديث كمية المنتج؟',
+                                  onConfirm: () => deleteHistoryMutation.mutate(item),
+                                });
                               }}
-                              className="text-amber-700 hover:text-amber-900 font-bold"
+                              className="text-red-700 hover:text-red-900 font-bold"
                             >
-                              تعديل الكمية
+                              حذف السجل
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setDeleteConfirmModal({
-                                isOpen: true,
-                                title: 'حذف حركة المخزن',
-                                message: 'هل تريد حذف هذه الحركة وتحديث كمية المنتج؟',
-                                onConfirm: () => deleteHistoryMutation.mutate(item),
-                              });
-                            }}
-                            className="text-red-700 hover:text-red-900 font-bold"
-                          >
-                            حذف السجل
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  )) : <tr><td colSpan="7" className="p-8 text-center text-gray-400">لا توجد حركات مسجلة لهذا المنتج.</td></tr>}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }) : <tr><td colSpan="7" className="p-8 text-center text-gray-400">لا توجد حركات مسجلة لهذا المنتج.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -978,7 +1150,18 @@ export default function ProductionStockPage() {
                     <tr key={sale.id} className="hover:bg-gray-50">
                       <td className="p-3 font-bold text-blue-700">{sale.invoiceNumber}</td>
                       <td className="p-3 font-bold text-gray-800">{sale.customer}</td>
-                      <td className="p-3 font-black text-red-700">{formatQuantity(sale.quantity)}</td>
+                      <td className="p-3 font-black text-red-700">
+                        {sale.bagCount != null ? (
+                          <>
+                            {sale.bagCount} شيكارة
+                            {sale.bagWeightKg != null && (
+                              <span className="mt-1 block text-[10px] font-normal text-gray-500">
+                                {formatQuantity(sale.bagWeightKg)} كجم للشيكارة
+                              </span>
+                            )}
+                          </>
+                        ) : `${formatQuantity(sale.quantity)} طن`}
+                      </td>
                       <td className="p-3 text-gray-600">{sale.unitPrice.toLocaleString()} ج.م</td>
                       <td className="p-3 font-black text-emerald-700">{sale.total.toLocaleString()} ج.م</td>
                       <td className="p-3">{sale.paymentType}</td>

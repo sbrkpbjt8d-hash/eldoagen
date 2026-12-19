@@ -66,6 +66,7 @@ export default function ProductsPage() {
   const queryClient = useQueryClient();
 
   const [productName, setProductName] = useState('');
+  const [bagWeightKg, setBagWeightKg] = useState('');
   const [sellingPrice, setSellingPrice] = useState('');
   const [cashPrice, setCashPrice] = useState('');
   const [otherCost, setOtherCost] = useState('');
@@ -81,6 +82,7 @@ export default function ProductsPage() {
   const [editingMaterialsProd, setEditingMaterialsProd] = useState(null);
   const [editingMaterials, setEditingMaterials] = useState([]);
   const [editingProductName, setEditingProductName] = useState('');
+  const [editingBagWeightKg, setEditingBagWeightKg] = useState('');
   const [expandedProductRecipes, setExpandedProductRecipes] = useState({});
   const [recipePrintData, setRecipePrintData] = useState(null);
   const recipePrintRef = useRef(null);
@@ -138,13 +140,13 @@ export default function ProductsPage() {
 
   // 2. استخدام Mutation لحفظ المنتج والتركيبة وتحديث الكاش تلقائياً
   const saveProductMutation = useMutation({
-    mutationFn: async () => {
-      const cleanProductName = normalizeProductName(productName);
+    mutationFn: async ({ productName: nextProductName, bagWeightKg: nextBagWeightKg }) => {
       const createdRecords = [];
       try {
         for (const item of selectedMaterials) {
           const created = await pb.collection('products_recipes').create({
-            product_name: cleanProductName,
+            product_name: nextProductName,
+            bag_weight_kg: nextBagWeightKg,
             selling_price: Number(sellingPrice),
             cash_price: cashPrice === '' ? Number(sellingPrice) : Number(cashPrice),
             other_cost: Number(otherCost || 0),
@@ -175,6 +177,7 @@ export default function ProductsPage() {
       });
       toast.success('تم حفظ المنتج والتركيبة بنجاح! 🚀');
       setProductName('');
+      setBagWeightKg('');
       setSellingPrice('');
       setCashPrice('');
       setOtherCost('');
@@ -212,12 +215,14 @@ export default function ProductsPage() {
   });
 
   const updateRecipeMaterialsMutation = useMutation({
-    mutationFn: async ({ prodName, nextProductName, nextMaterials, bulkConfirmed = false }) => {
+    mutationFn: async ({ prodName, nextProductName, nextBagWeightKg, nextMaterials, bulkConfirmed = false }) => {
       const prodRecipes = allRecipes.filter(r => normalizeProductName(r.product_name ?? r.name ?? r.product ?? '') === normalizeProductName(prodName));
       if (!prodRecipes.length) throw new Error('لا توجد بيانات لهذا المنتج');
 
       const cleanProductName = normalizeProductName(nextProductName);
       if (!cleanProductName) throw new Error('اسم المنتج مطلوب');
+      const bagWeightValue = Number(nextBagWeightKg);
+      if (!Number.isFinite(bagWeightValue) || bagWeightValue <= 0) throw new Error('أدخل وزن شيكارة صحيحًا أكبر من صفر');
       const cleanedMaterials = nextMaterials.filter((item) =>
         !item.isMissingMaterial && materials.some((material) => material.id === item.id)
       );
@@ -238,6 +243,7 @@ export default function ProductsPage() {
         for (const item of cleanedMaterials) {
           const created = await pb.collection('products_recipes').create({
             product_name: cleanProductName,
+            bag_weight_kg: bagWeightValue,
             selling_price: sellingPriceValue,
             cash_price: cashPriceValue,
             other_cost: otherCostValue,
@@ -283,6 +289,7 @@ export default function ProductsPage() {
       setEditingMaterialsProd(null);
       setEditingMaterials([]);
       setEditingProductName('');
+      setEditingBagWeightKg('');
       setEditMaterialSearchTerm('');
     },
     onError: (error) => {
@@ -358,14 +365,21 @@ export default function ProductsPage() {
   function handleSaveProduct(e) {
     e.preventDefault();
     const cleanProductName = normalizeProductName(productName);
+    const bagWeightValue = Number(bagWeightKg);
 
     if (!cleanProductName || !sellingPrice || selectedMaterials.length === 0) {
       toast.error('الرجاء كتابة اسم المنتج، سعر البيع، وإضافة خامة واحدة على الأقل!');
       return;
     }
+    if (!Number.isFinite(bagWeightValue) || bagWeightValue <= 0) {
+      toast.error('أدخل وزن شيكارة صحيحًا أكبر من صفر.');
+      return;
+    }
 
-    setProductName(cleanProductName);
-    saveProductMutation.mutate();
+    saveProductMutation.mutate({
+      productName: cleanProductName,
+      bagWeightKg: bagWeightValue,
+    });
   }
 
   function handleUpdatePriceSubmit(prodName) {
@@ -501,6 +515,20 @@ export default function ProductsPage() {
                 value={productName}
                 onChange={(e) => setProductName(e.target.value)}
                 className="w-full border border-gray-300 p-2.5 rounded-xl focus:ring-2 focus:ring-blue-600 text-black bg-gray-50/50 text-sm outline-none"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-bold text-gray-600 block mb-1">وزن الشيكارة (كجم)</label>
+              <input
+                type="number"
+                placeholder="مثال: 10 أو 25 أو 50"
+                value={bagWeightKg}
+                onChange={(e) => setBagWeightKg(e.target.value)}
+                className="w-full border border-gray-300 p-2.5 rounded-xl focus:ring-2 focus:ring-blue-600 text-black bg-gray-50/50 text-sm outline-none"
+                step="any"
+                min="0.001"
                 required
               />
             </div>
@@ -643,6 +671,10 @@ export default function ProductsPage() {
                   ? storedCashPrice
                   : sellingPriceVal;
                 const otherCostVal = Number(firstRow.other_cost || 0);
+                const bagWeightValue = Number(firstRow.bag_weight_kg);
+                const hasValidBagWeight = Number.isFinite(bagWeightValue) &&
+                  bagWeightValue > 0 &&
+                  prodRecipes.every(row => Number.isFinite(Number(row.bag_weight_kg)) && Number(row.bag_weight_kg) === bagWeightValue);
 
                 const liveCost = prodRecipes.reduce((sum, item) => {
                   const matId = item.raw_material_id || item.material_id;
@@ -667,7 +699,14 @@ export default function ProductsPage() {
                 return (
                   <div key={index} className="pt-4 first:pt-0 space-y-3">
                     <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                      <h3 className="text-base font-black text-gray-900">{prodName}</h3>
+                      <h3 className="text-base font-black text-gray-900">
+                        {prodName}{' '}
+                        {hasValidBagWeight ? (
+                          <span className="text-sm font-bold text-blue-700">({bagWeightValue.toLocaleString('ar-EG')} كجم)</span>
+                        ) : (
+                          <span role="alert" className="text-xs font-bold text-amber-700">⚠ وزن الشيكارة محتاج يتسجل ويتحدث</span>
+                        )}
+                      </h3>
                       <span className="text-[10px] text-gray-400">بواسطة: {firstRow.actor_name || 'غير معروف'}</span>
                       <div className="flex items-center gap-2">
                         <button
@@ -684,6 +723,7 @@ export default function ProductsPage() {
                           onClick={() => {
                             setEditingMaterialsProd(prodName);
                             setEditingProductName(prodName);
+                            setEditingBagWeightKg(firstRow.bag_weight_kg == null ? '' : String(firstRow.bag_weight_kg));
                             const draft = Object.values(
                               prodRecipes.reduce((acc, row) => {
                                 const matId = row.raw_material_id || row.material_id;
@@ -709,7 +749,7 @@ export default function ProductsPage() {
                           }}
                           className="text-violet-600 hover:text-violet-800 text-xs font-bold bg-violet-50 px-2.5 py-1 rounded-lg border border-violet-100 transition"
                         >
-                          🧩 تعديل الخامات
+                          🧩 تعديل المنتج والتركيبة
                         </button>
                         <button
                           onClick={() => handleDeleteProduct(prodName)}
@@ -765,7 +805,7 @@ export default function ProductsPage() {
                     {editingMaterialsProd === prodName && (
                       <div className="bg-violet-50 border border-violet-200 rounded-xl p-3 space-y-3">
                         <div className="flex items-center justify-between gap-3">
-                          <span className="text-xs font-black text-violet-800">تعديل اسم المنتج والخامات المستخدمة</span>
+                          <span className="text-xs font-black text-violet-800">تعديل اسم المنتج ووزن الشيكارة والخامات المستخدمة</span>
                           <div className="flex items-center gap-2 print:hidden">
                             <button
                               type="button"
@@ -780,6 +820,7 @@ export default function ProductsPage() {
                                 setEditingMaterialsProd(null);
                                 setEditingMaterials([]);
                                 setEditingProductName('');
+                                setEditingBagWeightKg('');
                                 setEditMaterialSearchTerm('');
                               }}
                               className="text-xs font-bold text-violet-700 hover:text-violet-900"
@@ -795,6 +836,19 @@ export default function ProductsPage() {
                             type="text"
                             value={editingProductName}
                             onChange={(e) => setEditingProductName(e.target.value)}
+                            className="w-full border border-violet-200 p-2 rounded-xl text-black bg-white text-sm outline-none focus:ring-2 focus:ring-violet-600"
+                            required
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-xs font-bold text-violet-800">وزن الشيكارة (كجم)</label>
+                          <input
+                            type="number"
+                            min="0.001"
+                            step="any"
+                            value={editingBagWeightKg}
+                            onChange={(e) => setEditingBagWeightKg(e.target.value)}
                             className="w-full border border-violet-200 p-2 rounded-xl text-black bg-white text-sm outline-none focus:ring-2 focus:ring-violet-600"
                             required
                           />
@@ -936,6 +990,7 @@ export default function ProductsPage() {
                             const mutationPayload = {
                               prodName,
                               nextProductName: editingProductName,
+                              nextBagWeightKg: editingBagWeightKg,
                               nextMaterials: editingMaterials,
                               bulkConfirmed: false,
                             };

@@ -538,6 +538,24 @@ export default function ReportsPage() {
     return map;
   }, {})).sort((a, b) => b.amount - a.amount);
 
+  const materialPurchaseReport = Object.values(periodPurchases.reduce((map, invoice) => {
+    (Array.isArray(invoice.items) ? invoice.items : []).forEach(item => {
+      const materialId = String(item.materialId || item.material_id || '').trim();
+      const material = materials.find(record => record.id === materialId);
+      const name = String(material?.name || item.name || item.material_name || 'خامة غير مسجلة').trim();
+      const key = materialId ? `id:${materialId}` : `name:${name.normalize('NFKC').toLowerCase()}`;
+      const quantity = Math.abs(Number(item.qty ?? item.quantity ?? 0));
+      if (!Number.isFinite(quantity) || quantity === 0) return;
+      if (!map[key]) map[key] = { key, name, quantity: 0, invoiceIds: new Set() };
+      map[key].quantity += quantity;
+      map[key].invoiceIds.add(invoice.id);
+    });
+    return map;
+  }, {})).map(row => ({
+    ...row,
+    invoiceCount: row.invoiceIds.size,
+  })).sort((first, second) => second.quantity - first.quantity);
+
   const supplierPaymentsByName = periodSupplierTransactions.reduce((map, transaction) => {
     const supplier = suppliers.find(item => item.id === transaction.supplier_id);
     const name = supplier?.name || 'مورد غير معروف';
@@ -826,6 +844,37 @@ export default function ReportsPage() {
           </div>
         </section>
       </div>
+
+      <section className="bg-white rounded-3xl shadow-xl border p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <div>
+            <h2 className="text-lg font-black">🧱 تقرير مشتريات الخامات</h2>
+            <p className="text-xs text-gray-500 mt-1">إجمالي كمية كل خامة تم شراؤها حسب الفترة المحددة بالأعلى</p>
+          </div>
+          <span className="text-xs text-gray-500">{materialPurchaseReport.length} خامة</span>
+        </div>
+        <div className="overflow-x-auto mt-3">
+          <table className="w-full text-right text-xs">
+            <thead className="bg-gray-100">
+              <tr>
+                <th className="p-3">الخامة</th>
+                <th className="p-3">إجمالي الكمية المشتراة</th>
+                <th className="p-3">عدد فواتير الشراء</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {materialPurchaseReport.map(row => (
+                <tr key={row.key}>
+                  <td className="p-3 font-bold">{row.name}</td>
+                  <td className="p-3 font-black text-blue-700">{row.quantity.toLocaleString('ar-EG', { maximumFractionDigits: 4 })}</td>
+                  <td className="p-3">{row.invoiceCount}</td>
+                </tr>
+              ))}
+              {!materialPurchaseReport.length && <tr><td colSpan="3" className="p-6 text-center text-gray-400">لا توجد مشتريات خامات في الفترة المحددة.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <section className="bg-white rounded-3xl shadow-xl border p-6">
         <h2 className="text-lg font-black border-b pb-3">📦 قيمة المخزون بالتفصيل</h2>

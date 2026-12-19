@@ -6,10 +6,17 @@ import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
 import toast, { Toaster } from 'react-hot-toast';
 
+const getRecipeBagWeightKg = (recipe) => {
+  if (!recipe.length) return null;
+  const bagWeightKg = Number(recipe[0].bag_weight_kg);
+  if (!Number.isFinite(bagWeightKg) || bagWeightKg <= 0) return null;
+  return recipe.every((item) => Number(item.bag_weight_kg) === bagWeightKg) ? bagWeightKg : null;
+};
+
 export default function ProductionOrdersPage() {
   const queryClient = useQueryClient();
   const [selectedProduct, setSelectedProduct] = useState('');
-  const [productionQty, setProductionQty] = useState('');
+  const [bagCount, setBagCount] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -69,8 +76,22 @@ export default function ProductionOrdersPage() {
 
   // تنفيذ أمر التصنيع، خصم الخامات، وتحديث مخزن المنتجات النهائية (products_stock)
   const executeProductionMutation = useMutation({
-    mutationFn: async ({ qtyToProduce, currentRecipe }) => {
-      const normalizedQty = roundQuantity(qtyToProduce);
+    mutationFn: async ({ bagCount: requestedBagCount, bagWeightKg: requestedBagWeightKg, currentRecipe }) => {
+      const normalizedBagCount = Number(requestedBagCount);
+      const normalizedBagWeightKg = Number(requestedBagWeightKg);
+      if (!Number.isSafeInteger(normalizedBagCount) || normalizedBagCount <= 0) {
+        throw new Error('عدد الشكاير يجب أن يكون عددًا صحيحًا موجبًا.');
+      }
+      if (!Number.isFinite(normalizedBagWeightKg) || normalizedBagWeightKg <= 0 ||
+        getRecipeBagWeightKg(currentRecipe) !== normalizedBagWeightKg) {
+        throw new Error('وزن الشيكارة غير مسجل أو غير صالح أو غير موحّد في تركيبة المنتج.');
+      }
+      const totalProductionKg = normalizedBagCount * normalizedBagWeightKg;
+      const normalizedQty = roundQuantity(totalProductionKg / 1000);
+      if (!Number.isFinite(totalProductionKg) || !Number.isFinite(normalizedQty) || normalizedQty <= 0) {
+        throw new Error('تعذر حساب كمية التصنيع من عدد الشكاير ووزنها.');
+      }
+
       const costToAdd = currentRecipe.reduce((sum, item) => {
         const matId = item.raw_material_id || item.material_id;
         const matInfo = materials.find(m => m.id === matId);
@@ -101,7 +122,7 @@ export default function ProductionOrdersPage() {
             new_stock: newStock,
             reason: `استهلاك في أمر تصنيع: ${selectedProduct}`,
             production_order: selectedProduct,
-            production_order_quantity: qtyToProduce,
+            production_order_quantity: normalizedQty,
             source_type: 'production_order',
             actor_name: getCurrentActorName(),
             date: new Date().toISOString(),
@@ -136,7 +157,7 @@ export default function ProductionOrdersPage() {
         quantity: normalizedQty,
         movement_type: 'production',
         title: 'أمر تصنيع',
-        notes: `تم تصنيع ${normalizedQty} من المنتج`,
+        notes: `تم تصنيع ${normalizedBagCount} شيكارة × ${formatQuantity(normalizedBagWeightKg)} كجم`,
         actor_name: getCurrentActorName(),
         source_type: 'production_order',
         source_id: selectedProduct,
@@ -148,6 +169,8 @@ export default function ProductionOrdersPage() {
       return await pb.collection('production_orders').create({
         product_name: selectedProduct,
         batch_quantity: normalizedQty,
+        bag_count: normalizedBagCount,
+        bag_weight_kg: normalizedBagWeightKg,
         total_cost: costToAdd,
         status: 'مكتمل',
         actor_name: getCurrentActorName()
@@ -160,7 +183,7 @@ export default function ProductionOrdersPage() {
       queryClient.invalidateQueries({ queryKey: ['product_stock_transactions'] });
       toast.success('تم تنفيذ أمر التصنيع وتحديث المخازن بنجاح! 🚀');
       setSelectedProduct('');
-      setProductionQty('');
+      setBagCount('');
       setConfirmModal({ isOpen: false, title: '', message: '', onConfirm: null });
     },
     onError: (error) => {
@@ -272,33 +295,63 @@ export default function ProductionOrdersPage() {
   );
 
   const currentRecipe = allRecipes.filter(r => normalizeProductName(r.product_name || r.name || r.product) === normalizeProductName(selectedProduct));
+  const bagWeightKg = getRecipeBagWeightKg(currentRecipe);
+  const bagCountValue = Number(bagCount);
+  const hasValidBagCount = bagCount !== '' && Number.isSafeInteger(bagCountValue) && bagCountValue > 0;
+  const totalProductionKg = hasValidBagCount && bagWeightKg !== null
+    ? bagCountValue * bagWeightKg
+    : 0;
+  const productionTons = Number.isFinite(totalProductionKg)
+    ? roundQuantity(totalProductionKg / 1000)
+    : 0;
+  const hasValidProductionAmount = bagWeightKg !== null &&
+    hasValidBagCount &&
+    Number.isFinite(totalProductionKg) &&
+    productionTons > 0;
 
   const hasMissingRecipeMaterials = currentRecipe.some((item) => {
     const matId = item.raw_material_id || item.material_id;
     return !materials.some((material) => material.id === matId);
   });
 
-  const calculatedTotalCost = hasMissingRecipeMaterials ? null : currentRecipe.reduce((sum, item) => {
+  const calculatedTotalCost = hasMissingRecipeMaterials || !hasValidProductionAmount ? null : currentRecipe.reduce((sum, item) => {
     const matId = item.raw_material_id || item.material_id;
     const matInfo = materials.find(m => m.id === matId);
     const matPrice = matInfo ? Number(matInfo.price || 0) : 0;
     const qtyPerUnit = Number(item.quantity_needed || item.quantity || 0);
-    const totalQtyNeeded = qtyPerUnit * (Number(productionQty) || 0);
+    const totalQtyNeeded = qtyPerUnit * productionTons;
     return sum + (matPrice * totalQtyNeeded);
   }, 0);
 
   const handleExecuteProduction = (e) => {
     e.preventDefault();
 
-    const qtyToProduce = roundQuantity(productionQty);
-
-    if (!selectedProduct || !qtyToProduce || qtyToProduce <= 0) {
-      toast.error('الرجاء اختيار المنتج وتحديد كمية صحيحة للإنتاج!');
+    if (!selectedProduct) {
+      toast.error('اختر المنتج أولاً.');
       return;
     }
 
     if (currentRecipe.length === 0) {
       toast.error('هذا المنتج ليس له تركيبة مسجلة!');
+      return;
+    }
+
+    const recipeBagWeightKg = getRecipeBagWeightKg(currentRecipe);
+    if (recipeBagWeightKg === null) {
+      toast.error('لا يمكن تنفيذ الأمر: وزن الشيكارة غير مسجل أو غير صالح أو غير موحّد في سطور تركيبة المنتج.');
+      return;
+    }
+
+    const normalizedBagCount = Number(bagCount);
+    if (bagCount === '' || !Number.isSafeInteger(normalizedBagCount) || normalizedBagCount <= 0) {
+      toast.error('أدخل عدد الشكاير كعدد صحيح موجب بدون كسور.');
+      return;
+    }
+
+    const totalKgToProduce = normalizedBagCount * recipeBagWeightKg;
+    const qtyToProduce = roundQuantity(totalKgToProduce / 1000);
+    if (!Number.isFinite(totalKgToProduce) || !Number.isFinite(qtyToProduce) || qtyToProduce <= 0) {
+      toast.error('تعذر حساب كمية التصنيع من عدد الشكاير ووزنها.');
       return;
     }
 
@@ -322,8 +375,12 @@ export default function ProductionOrdersPage() {
     setConfirmModal({
       isOpen: true,
       title: 'تأكيد إصدار أمر التصنيع',
-      message: `هل أنت متأكد من إنتاج (${qtyToProduce}) وحدة من المنتج "${selectedProduct}"؟ سيتم خصم الخامات وتحديث المخزن فوراً.${hasShortage ? ' قد يصبح رصيد بعض الخامات بالسالب، وستظل ربحية المنتج غير محتسبة حتى تسجيل فاتورة الشراء وتسوية العجز.' : ''}`,
-      onConfirm: () => executeProductionMutation.mutate({ qtyToProduce, currentRecipe })
+      message: `هل أنت متأكد من إنتاج ${normalizedBagCount} شيكارة × ${formatQuantity(recipeBagWeightKg)} كجم = ${formatQuantity(totalKgToProduce)} كجم (${formatQuantity(qtyToProduce)} طن) من المنتج "${selectedProduct}"؟ سيتم خصم الخامات وتحديث المخزن فوراً.${hasShortage ? ' قد يصبح رصيد بعض الخامات بالسالب، وستظل ربحية المنتج غير محتسبة حتى تسجيل فاتورة الشراء وتسوية العجز.' : ''}`,
+      onConfirm: () => executeProductionMutation.mutate({
+        bagCount: normalizedBagCount,
+        bagWeightKg: recipeBagWeightKg,
+        currentRecipe,
+      })
     });
   };
 
@@ -406,7 +463,10 @@ export default function ProductionOrdersPage() {
               <label className="text-xs font-bold text-gray-600 block mb-1">اختر المنتج</label>
               <select 
                 value={selectedProduct}
-                onChange={(e) => setSelectedProduct(e.target.value)}
+                onChange={(e) => {
+                  setSelectedProduct(e.target.value);
+                  setBagCount('');
+                }}
                 className="w-full border border-gray-300 p-2.5 rounded-xl text-black bg-gray-50 text-sm outline-none focus:ring-2 focus:ring-blue-500"
                 required
               >
@@ -417,57 +477,95 @@ export default function ProductionOrdersPage() {
               </select>
             </div>
 
+            {selectedProduct && (
+              <div>
+                <label className="text-xs font-bold text-gray-600 block mb-1">وزن الشيكارة الخاص بالمنتج</label>
+                {bagWeightKg !== null ? (
+                  <input
+                    type="text"
+                    readOnly
+                    value={`${formatQuantity(bagWeightKg)} كجم`}
+                    className="w-full border border-gray-300 p-2.5 rounded-xl text-black bg-gray-100 text-sm"
+                  />
+                ) : (
+                  <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-800">
+                    لا يمكن تنفيذ الأمر: وزن الشيكارة غير مسجل أو غير صالح أو غير موحّد في سطور تركيبة المنتج. راجع وزن المنتج في صفحة المنتجات والتركيبات.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div>
-              <label className="text-xs font-bold text-gray-600 block mb-1">الكمية المراد إنتاجها</label>
+              <label className="text-xs font-bold text-gray-600 block mb-1">عدد الشكاير</label>
               <input
                 type="number"
-                placeholder="مثال: 2"
-                value={productionQty}
-                onChange={(e) => setProductionQty(e.target.value)}
+                placeholder="مثال: 5"
+                value={bagCount}
+                onChange={(e) => setBagCount(e.target.value)}
                 className="w-full border border-gray-300 p-2.5 rounded-xl text-black bg-gray-50 text-sm outline-none focus:ring-2 focus:ring-blue-500"
-                step="0.001"
-                min="0.001"
+                step="1"
+                min="1"
                 required
               />
+              {bagCount !== '' && !hasValidBagCount && (
+                <p className="mt-1 text-[11px] font-bold text-red-700">عدد الشكاير يجب أن يكون عددًا صحيحًا موجبًا بدون كسور.</p>
+              )}
             </div>
 
             {selectedProduct && currentRecipe.length > 0 && (
               <div className="bg-gray-50 p-3 rounded-xl border border-gray-200 space-y-3 dark:bg-slate-800/80 dark:border-slate-700">
+                <div className="rounded-lg border border-blue-100 bg-blue-50 p-2 text-xs font-bold text-blue-800">
+                  {hasValidProductionAmount
+                    ? `${formatQuantity(bagCountValue)} شيكارة × ${formatQuantity(bagWeightKg)} كجم = ${formatQuantity(totalProductionKg)} كجم = ${formatQuantity(productionTons)} طن`
+                    : bagWeightKg === null
+                      ? 'لا يمكن حساب كمية الإنتاج قبل تسجيل وزن شيكارة صحيح وموحّد.'
+                      : 'أدخل عددًا صحيحًا موجبًا من الشكاير لعرض كمية الإنتاج واحتياج الخامات.'}
+                </div>
                 <div className="flex justify-between items-center text-xs border-b pb-2">
                   <span className="font-bold text-gray-700 dark:text-slate-400">إجمالي التكلفة المتوقعة:</span>
                   <span className="font-black text-emerald-600 dark:text-emerald-300 text-sm tabular-nums">
-                    {calculatedTotalCost === null ? 'غير متاح: توجد خامة غير مسجلة' : `${calculatedTotalCost.toLocaleString()} ج.م`}
+                    {calculatedTotalCost === null
+                      ? hasMissingRecipeMaterials
+                        ? 'غير متاح: توجد خامة غير مسجلة'
+                        : bagWeightKg === null
+                          ? 'غير متاح: وزن الشيكارة غير صالح'
+                          : 'أدخل عددًا صحيحًا لحساب التكلفة'
+                      : `${calculatedTotalCost.toLocaleString()} ج.م`}
                   </span>
                 </div>
 
-                <span className="text-xs font-bold text-gray-700 dark:text-slate-400 block">📦 تفاصيل الخامات التي سيتم خصمها:</span>
-                <div className="max-h-48 overflow-y-auto space-y-1">
-                  {currentRecipe.map((item, idx) => {
-                    const matId = item.raw_material_id || item.material_id;
-                    const matInfo = materials.find(m => m.id === matId);
-                    const qtyPerUnit = Number(item.quantity_needed || item.quantity || 0);
-                    const totalNeeded = qtyPerUnit * (Number(productionQty) || 0);
-                    const available = Number(matInfo?.stock ?? matInfo?.quantity ?? 0);
-                    const shortage = Math.max(0, totalNeeded - available);
+                {hasValidProductionAmount ? (
+                  <>
+                    <span className="text-xs font-bold text-gray-700 dark:text-slate-400 block">📦 تفاصيل الخامات التي سيتم خصمها:</span>
+                    <div className="max-h-48 overflow-y-auto space-y-1">
+                      {currentRecipe.map((item, idx) => {
+                        const matId = item.raw_material_id || item.material_id;
+                        const matInfo = materials.find(m => m.id === matId);
+                        const qtyPerUnit = Number(item.quantity_needed || item.quantity || 0);
+                        const totalNeeded = qtyPerUnit * productionTons;
+                        const available = Number(matInfo?.stock ?? matInfo?.quantity ?? 0);
+                        const shortage = Math.max(0, totalNeeded - available);
 
-                    return (
-                      <div key={idx} className="flex justify-between items-center text-xs bg-white p-2 rounded border dark:bg-slate-900 dark:border-slate-800">
-                        <span className={`font-bold ${matInfo ? 'text-gray-800 dark:text-slate-100' : 'text-red-700 dark:text-red-300'}`}>
-                          {matInfo?.name || `خامة غير مسجلة (معرّف: ${matId || 'غير موجود'})`}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className={`font-bold tabular-nums ${shortage === 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
-                            المطلوب: {totalNeeded}
-                          </span>
-                          <span className="text-gray-400 text-[10px] tabular-nums">(المخزن: {available})</span>
-                          {shortage > 0 && (
-                            <span className="font-bold text-amber-700 dark:text-amber-300 text-[10px] tabular-nums">(عجز: {formatQuantity(shortage)})</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        return (
+                          <div key={idx} className="flex justify-between items-center text-xs bg-white p-2 rounded border dark:bg-slate-900 dark:border-slate-800">
+                            <span className={`font-bold ${matInfo ? 'text-gray-800 dark:text-slate-100' : 'text-red-700 dark:text-red-300'}`}>
+                              {matInfo?.name || `خامة غير مسجلة (معرّف: ${matId || 'غير موجود'})`}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className={`font-bold tabular-nums ${shortage === 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'}`}>
+                                المطلوب: {formatQuantity(totalNeeded)}
+                              </span>
+                              <span className="text-gray-400 text-[10px] tabular-nums">(المخزن: {formatQuantity(available)})</span>
+                              {shortage > 0 && (
+                                <span className="font-bold text-amber-700 dark:text-amber-300 text-[10px] tabular-nums">(عجز: {formatQuantity(shortage)})</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : null}
               </div>
             )}
 
@@ -546,6 +644,14 @@ export default function ProductionOrdersPage() {
                     <div className="bg-blue-50 border px-3 py-1.5 rounded-xl text-center">
                       <span className="text-[10px] text-blue-600 block">الكمية المصنعة</span>
                       <span className="font-bold text-blue-700 text-sm">{formatQuantity(order.batch_quantity || 0)} طن</span>
+                      {Number.isSafeInteger(Number(order.bag_count)) &&
+                        Number(order.bag_count) > 0 &&
+                        Number.isFinite(Number(order.bag_weight_kg)) &&
+                        Number(order.bag_weight_kg) > 0 && (
+                          <span className="mt-1 block text-[10px] font-bold text-blue-600">
+                            {Number(order.bag_count).toLocaleString('ar-EG')} شيكارة × {formatQuantity(order.bag_weight_kg)} كجم
+                          </span>
+                        )}
                     </div>
                     <div className="bg-amber-50 border px-3 py-1.5 rounded-xl text-center">
                       <span className="text-[10px] text-amber-700 block">التكلفة</span>
