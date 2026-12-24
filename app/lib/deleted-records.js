@@ -116,7 +116,7 @@ export async function restoreDeletedRecord(archivedRecord) {
   for (const archiveCollectionName of ['deleted_records_archive', 'deleted_records']) {
     try {
       await pb.collection(archiveCollectionName).update(archivedRecord.id, restoredMetadata);
-      return;
+      return restoredRecord;
     } catch (error) {
       if (error.status === 404) continue;
       throw new Error(`تم استعادة السجل، لكن تعذر تحديث حالة الأرشيف: ${error.message}`);

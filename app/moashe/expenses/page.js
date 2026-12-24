@@ -7,6 +7,43 @@ import { isSupplierSettlement } from '../../lib/supplier-transactions';
 
 const EGYPT_TIME_ZONE = 'Africa/Cairo';
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
+const isCreditInvoice = (invoice) => ['credit', 'آجل', 'اجل'].includes(
+  String(invoice?.payment_type || invoice?.payment_method || invoice?.type || '').trim().toLowerCase(),
+);
+const calculateClientLedgerBalance = (client, transactions, invoices) => {
+  const clientMovements = transactions
+    .filter((transaction) => String(transaction.client_id || '') === String(client.id))
+    .map((transaction) => ({
+      type: transaction.type === 'opening_balance' ? 'opening_balance' : transaction.type === 'settlement' ? 'settlement' : 'payment',
+      amount: Number(transaction.amount || 0),
+      notes: transaction.notes || '-',
+      date: transaction.created || transaction.date,
+    }));
+  const invoiceMovements = invoices
+    .filter((invoice) => (
+      (String(invoice.customer_id || '') === String(client.id) || invoice.customer_name === client.name) &&
+      isCreditInvoice(invoice)
+    ))
+    .map((invoice) => ({
+      type: 'invoice',
+      amount: Number(invoice.total_amount || 0),
+      notes: 'فاتورة مبيعات',
+      date: invoice.created,
+    }));
+
+  return [...clientMovements, ...invoiceMovements]
+    .sort((first, second) => new Date(first.date || 0) - new Date(second.date || 0))
+    .reduce((balance, movement) => {
+      const amountChange = movement.type === 'payment'
+        ? -movement.amount
+        : movement.type === 'settlement' && (
+          movement.notes.includes('خصم/تخفيض') || movement.notes.includes('[[expense_id:')
+        )
+          ? -movement.amount
+          : movement.amount;
+      return balance + amountChange;
+    }, 0);
+};
 const getEgyptDate = () => new Intl.DateTimeFormat('en-CA', {
   timeZone: EGYPT_TIME_ZONE,
   year: 'numeric',
@@ -40,6 +77,9 @@ export default function ExpensesPage() {
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false);
   const [amount, setAmount] = useState('');
   const [paymentSource, setPaymentSource] = useState('treasury'); // 'treasury' أو id البنك
+  const [selectedClientId, setSelectedClientId] = useState('');
+  const [clientSearch, setClientSearch] = useState('');
+  const [clientPickerOpen, setClientPickerOpen] = useState(false);
   const [notes, setNotes] = useState('');
   const [date, setDate] = useState(getEgyptDate);
 
@@ -84,6 +124,11 @@ export default function ExpensesPage() {
     },
   });
 
+  const { data: clients = [], isError: clientsError } = useQuery({
+    queryKey: ['clientsmoashe'],
+    queryFn: async () => pb.collection('clientsmoashe').getFullList({ sort: 'name' }),
+  });
+
   // 3. جلب أنواع المصروفات الفرعية
   const { data: categories = [] } = useQuery({
     queryKey: ['expense_categories'],
@@ -93,14 +138,12 @@ export default function ExpensesPage() {
   });
 
   // 4. جلب سجل المصروفات
-  const { data: expenses = [] } = useQuery({
+  const { data: expenses = [], error: expensesError, isError: expensesLoadError } = useQuery({
     queryKey: ['expenses'],
-    queryFn: async () => {
-      return await pb.collection('expenses').getFullList({
-        sort: '-created',
-        expand: 'category_id,bank_id',
-      }).catch(() => []);
-    },
+    queryFn: async () => pb.collection('expenses').getFullList({
+      sort: '-created',
+      expand: 'category_id,bank_id',
+    }),
   });
 
   const { data: clientTransactions = [] } = useQuery({
@@ -172,20 +215,65 @@ export default function ExpensesPage() {
       }
 
       const isTreasury = paymentSource === 'treasury';
+      const isClientPayment = paymentSource === 'client';
+      const selectedClient = isClientPayment
+        ? await pb.collection('clientsmoashe').getOne(selectedClientId)
+        : null;
+      const [currentClientTransactions, currentSalesInvoices] = isClientPayment
+        ? await Promise.all([
+          pb.collection('client_transactions').getFullList(),
+          pb.collection('sales_invoices').getFullList(),
+        ])
+        : [[], []];
 
       const expenseData = {
         category_id: selectedCategory,
         amount: expenseAmount,
         notes: notes.trim(),
         date: date,
-        payment_source: isTreasury ? 'treasury' : 'bank',
-        bank_id: isTreasury ? '' : paymentSource,
+        payment_source: isClientPayment ? 'client' : isTreasury ? 'treasury' : 'bank',
+        bank_id: isTreasury || isClientPayment ? '' : paymentSource,
         actor_name: currentUserName(),
       };
 
       const newExpense = await pb.collection('expenses').create(expenseData);
 
-      if (isTreasury) {
+      if (isClientPayment) {
+        const clientTransactionNotes = `مصروف من حساب العميل - خصم/تخفيض [[expense_id:${newExpense.id}]]${notes.trim() ? `: ${notes.trim()}` : ''}`;
+        let clientTransaction = null;
+        try {
+          clientTransaction = await pb.collection('client_transactions').create({
+            client_id: selectedClient.id,
+            type: 'settlement',
+            amount: expenseAmount,
+            destination: '-',
+            actor_name: currentUserName(),
+            notes: clientTransactionNotes,
+            date: new Date().toISOString(),
+          });
+          await pb.collection('clientsmoashe').update(selectedClient.id, {
+            balance: roundMoney(calculateClientLedgerBalance(selectedClient, currentClientTransactions, currentSalesInvoices) - expenseAmount),
+          });
+        } catch (error) {
+          const rollbackErrors = [];
+          if (clientTransaction) {
+            try {
+              await archiveAndDeleteRecord('client_transactions', clientTransaction.id, clientTransactionNotes, { allowNonAdmin: true });
+            } catch (rollbackError) {
+              rollbackErrors.push(rollbackError.message || String(rollbackError));
+            }
+          }
+          try {
+            await archiveAndDeleteRecord('expenses', newExpense.id, notes.trim() || 'مصروف', { allowNonAdmin: true });
+          } catch (rollbackError) {
+            rollbackErrors.push(rollbackError.message || String(rollbackError));
+          }
+          if (rollbackErrors.length) {
+            throw new Error(`${error.message || String(error)} فشل التراجع عن بعض التغييرات: ${rollbackErrors.join('; ')}`);
+          }
+          throw error;
+        }
+      } else if (isTreasury) {
         if (treasury) {
           const currentBalance = Number(treasury.balance || 0);
           const newBalance = currentBalance - expenseAmount;
@@ -211,11 +299,16 @@ export default function ExpensesPage() {
       queryClient.invalidateQueries({ queryKey: ['expenses'] });
       queryClient.invalidateQueries({ queryKey: ['treasury'] });
       queryClient.invalidateQueries({ queryKey: ['banks'] });
-      showToast('🚀 تم تسجيل المصروف وخصمه من مصدر الدفع بنجاح!');
+      queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] });
+      queryClient.invalidateQueries({ queryKey: ['client_transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['client_transactions_expenses_balance'] });
+      showToast('🚀 تم تسجيل المصروف وتحديث حساب مصدر الدفع بنجاح!');
       setAmount('');
       setNotes('');
       setSelectedCategory('');
       setPaymentSource('treasury');
+      setSelectedClientId('');
+      setClientSearch('');
     },
     onError: (error) => {
       showToast('❌ خطأ: ' + error.message, 'error');
@@ -226,6 +319,39 @@ export default function ExpensesPage() {
   const deleteExpenseMutation = useMutation({
     mutationFn: async (expenseObj) => {
       const expenseAmount = Number(expenseObj.amount || 0);
+      if (expenseObj.payment_source === 'client') {
+        const expenseMarker = `[[expense_id:${expenseObj.id}]]`;
+        const transactions = await pb.collection('client_transactions').getFullList();
+        const clientTransaction = transactions.find((transaction) => String(transaction.notes || '').includes(expenseMarker));
+        if (!clientTransaction) {
+          throw new Error('تعذر العثور على حركة العميل المرتبطة بهذا المصروف؛ لم يتم حذفه.');
+        }
+
+        const clientId = typeof clientTransaction.client_id === 'string'
+          ? clientTransaction.client_id
+          : clientTransaction.client_id?.id;
+        if (!clientId) {
+          throw new Error('حركة العميل المرتبطة بالمصروف لا تحتوي على معرّف العميل؛ لم يتم حذفه.');
+        }
+        const client = await pb.collection('clientsmoashe').getOne(clientId).catch((error) => {
+          if (error.status === 404) return null;
+          throw error;
+        });
+        const invoices = client ? await pb.collection('sales_invoices').getFullList() : [];
+
+        await archiveAndDeleteRecord('expenses', expenseObj.id, expenseObj.notes || 'مصروف', { allowNonAdmin: true });
+        await archiveAndDeleteRecord('client_transactions', clientTransaction.id, clientTransaction.notes, { allowNonAdmin: true });
+        if (client) {
+          await pb.collection('clientsmoashe').update(client.id, {
+            balance: roundMoney(
+              calculateClientLedgerBalance(client, transactions, invoices)
+              + Number(clientTransaction.amount || expenseAmount),
+            ),
+          });
+        }
+        return;
+      }
+
       const isBankPayment = expenseObj.payment_source === 'bank' || Boolean(expenseObj.bank_id);
       const bankId = typeof expenseObj.bank_id === 'string' ? expenseObj.bank_id : expenseObj.bank_id?.id;
 
@@ -254,7 +380,10 @@ export default function ExpensesPage() {
       queryClient.invalidateQueries({ queryKey: ['expenses'] });
       queryClient.invalidateQueries({ queryKey: ['treasury'] });
       queryClient.invalidateQueries({ queryKey: ['banks'] });
-      showToast('🗑️ تم حذف المصروف وإرجاع المبلغ إلى مصدره بنجاح!');
+      queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] });
+      queryClient.invalidateQueries({ queryKey: ['client_transactions'] });
+      queryClient.invalidateQueries({ queryKey: ['client_transactions_expenses_balance'] });
+      showToast('🗑️ تم حذف المصروف وإلغاء أثره على مصدره بنجاح!');
       setDeleteConfirmModal({ show: false, type: '', data: null });
     },
     onError: (error) => {
@@ -276,6 +405,10 @@ export default function ExpensesPage() {
     e.preventDefault();
     if (!selectedCategory || !amount) {
       showToast('⚠️ الرجاء اختيار نوع المصروف وإدخال المبلغ', 'error');
+      return;
+    }
+    if (paymentSource === 'client' && !selectedClientId) {
+      showToast('⚠️ الرجاء اختيار العميل المستهدف', 'error');
       return;
     }
     addExpenseMutation.mutate();
@@ -305,8 +438,16 @@ export default function ExpensesPage() {
   const filteredCategories = categories.filter((category) =>
     category.name?.toLowerCase().includes(categorySearch.trim().toLowerCase())
   );
+  const filteredClients = clients.filter((client) =>
+    String(client.name || '').toLowerCase().includes(clientSearch.trim().toLowerCase())
+    || String(client.phone || '').includes(clientSearch.trim())
+  );
+  const getExpenseClientTransaction = (expenseId) => clientTransactions.find((transaction) =>
+    String(transaction.notes || '').includes(`[[expense_id:${expenseId}]]`)
+  );
 
   const cashExpensesTotal = expenses.reduce((sum, expense) => {
+    if (expense.payment_source === 'client') return sum;
     const bankId = String(expense.bank_id || '').trim().toLowerCase();
     const bankName = String(expense.bank || '').trim().toLowerCase();
     const notesValue = String(expense.notes || '').toLowerCase();
@@ -363,6 +504,7 @@ export default function ExpensesPage() {
       .filter(transaction => String(transaction.movement_type || '').toLowerCase() === 'bank_transfer' && String(transaction.title || '').includes('إلى الخزنة'))
       .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
   const cashOutflowFromTransactions = expenses.reduce((sum, expense) => {
+      if (expense.payment_source === 'client') return sum;
       const bankId = String(expense.bank_id || '').trim().toLowerCase();
       const bankName = String(expense.bank || '').trim().toLowerCase();
       const notesValue = String(expense.notes || '').toLowerCase();
@@ -410,7 +552,7 @@ export default function ExpensesPage() {
             <p className="text-xs font-bold text-gray-600">
               {deleteConfirmModal.type === 'category'
                 ? `هل أنت متأكد من حذف نوع المصروف "${deleteConfirmModal.data?.name}"؟`
-                : 'هل أنت متأكد من حذف هذا المصروف وإرجاع قيمته لمصدره الأصلي؟'}
+                : 'هل أنت متأكد من حذف هذا المصروف وإلغاء أثره على مصدره الأصلي؟'}
             </p>
             <div className="flex gap-3 pt-2">
               <button
@@ -601,10 +743,15 @@ export default function ExpensesPage() {
               <label className="text-xs font-bold text-gray-700">مصدر السداد (يخصم منه)</label>
               <select
                 value={paymentSource}
-                onChange={(e) => setPaymentSource(e.target.value)}
+                onChange={(e) => {
+                  setPaymentSource(e.target.value);
+                  setSelectedClientId('');
+                  setClientSearch('');
+                }}
                 className="w-full bg-gray-50 border border-gray-200 rounded-2xl p-3 text-xs font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
                 <option value="treasury">🏛️ الخزنة الرئيسية (الرصيد: {currentTreasuryBalance.toLocaleString()} ج.م)</option>
+                <option value="client">👤 العملاء (على حساب عميل)</option>
                 {banks.map((bank) => (
                   <option key={bank.id} value={bank.id}>
                     💳 بنك: {bank.name} (الرصيد: {Number(bank.balance || 0).toLocaleString()} ج.م)
@@ -612,6 +759,52 @@ export default function ExpensesPage() {
                 ))}
               </select>
             </div>
+
+            {paymentSource === 'client' && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-gray-700">العميل المستهدف</label>
+                <div className="relative">
+                  <input
+                    type="search"
+                    value={clientPickerOpen ? clientSearch : clients.find((client) => client.id === selectedClientId)?.name || ''}
+                    onFocus={() => {
+                      setClientPickerOpen(true);
+                      setClientSearch('');
+                    }}
+                    onChange={(e) => {
+                      setClientPickerOpen(true);
+                      setClientSearch(e.target.value);
+                    }}
+                    placeholder="ابحث باسم العميل أو رقم الهاتف..."
+                    className="w-full bg-gray-50 border border-gray-200 rounded-2xl p-3 text-xs font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                  {clientPickerOpen && (
+                    <div className="absolute top-full right-0 left-0 z-30 mt-2 max-h-56 overflow-y-auto rounded-2xl border border-gray-200 bg-white p-2 shadow-2xl">
+                      {clientsError && (
+                        <p className="p-3 text-center text-xs font-bold text-red-600">تعذر تحميل العملاء. أعد تحميل الصفحة وحاول مجدداً.</p>
+                      )}
+                      {filteredClients.map((client) => (
+                        <button
+                          key={client.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedClientId(client.id);
+                            setClientSearch('');
+                            setClientPickerOpen(false);
+                          }}
+                          className="block w-full rounded-xl px-3 py-2 text-right text-xs font-bold text-gray-700 hover:bg-blue-50 hover:text-blue-700"
+                        >
+                          {client.name} {client.phone ? `(${client.phone})` : ''}
+                        </button>
+                      ))}
+                      {filteredClients.length === 0 && (
+                        <p className="p-3 text-center text-xs text-gray-400">لا يوجد عملاء مطابقون للبحث.</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-700">ملاحظات أو بيان (اختياري)</label>
@@ -629,7 +822,7 @@ export default function ExpensesPage() {
               disabled={addExpenseMutation.isPending}
               className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-2xl font-black text-xs transition shadow-lg shadow-blue-600/20"
             >
-              {addExpenseMutation.isPending ? 'جاري الخصم والحفظ...' : 'حفظ المصروف وخصمه من المصدر'}
+              {addExpenseMutation.isPending ? 'جاري الحفظ وتحديث الحساب...' : paymentSource === 'client' ? 'حفظ المصروف على حساب العميل' : 'حفظ المصروف وخصمه من المصدر'}
             </button>
           </form>
         </div>
@@ -703,6 +896,11 @@ export default function ExpensesPage() {
 
       {/* جدول سجل المصروفات */}
       <div ref={expenseHistoryPrintRef} className={`expense-history-print-area bg-white p-6 rounded-3xl shadow-xl border border-gray-100 space-y-4 ${isExpenseHistoryExpanded ? 'expense-history-expanded fixed inset-0 z-40 overflow-auto rounded-none' : ''}`}>
+        {expensesLoadError && (
+          <p role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold text-red-700">
+            تعذر تحميل المصروفات: {expensesError.message}
+          </p>
+        )}
         <div className="flex justify-between items-center gap-3 border-b pb-3">
           <h2 className="text-base font-black text-gray-800">📋 سجل المصروفات</h2>
           <div className="flex items-center gap-2 print:hidden">
@@ -747,8 +945,14 @@ export default function ExpensesPage() {
                 const catInfo = exp.expand?.category_id;
                 const isOperational = catInfo?.type === 'operational';
                 const bankId = typeof exp.bank_id === 'string' ? exp.bank_id : exp.bank_id?.id;
+                const isClientPayment = exp.payment_source === 'client';
                 const isBankPayment = Boolean(bankId) || exp.payment_source === 'bank';
                 const targetBank = isBankPayment ? (exp.expand?.bank_id || banks.find(b => b.id === bankId)) : null;
+                const clientTransaction = isClientPayment ? getExpenseClientTransaction(exp.id) : null;
+                const clientId = typeof clientTransaction?.client_id === 'string'
+                  ? clientTransaction.client_id
+                  : clientTransaction?.client_id?.id;
+                const targetClient = clients.find((client) => client.id === clientId);
 
                 return (
                   <tr key={exp.id} className="hover:bg-gray-50/50 transition">
@@ -762,7 +966,9 @@ export default function ExpensesPage() {
                       </span>
                     </td>
                     <td className="p-3 font-bold text-gray-700">
-                      {isBankPayment ? `💳 بنك: ${targetBank?.name || 'بنك محذوف'}` : '🏛️ الخزنة الرئيسية'}
+                      {isClientPayment
+                        ? `👤 عميل: ${targetClient?.name || 'عميل غير متاح'}`
+                        : isBankPayment ? `💳 بنك: ${targetBank?.name || 'بنك محذوف'}` : '🏛️ الخزنة الرئيسية'}
                     </td>
                     <td className="p-3 font-black text-red-600">- {Number(exp.amount || 0).toLocaleString()} ج.م</td>
                     <td className="p-3 text-gray-500">{exp.notes || '-'}</td>

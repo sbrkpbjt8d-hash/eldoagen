@@ -248,6 +248,7 @@ export function buildCashForecast({ treasury, invoices, clientTransactions, supp
     && isTreasuryDestination(transaction))
     .reduce((sum, transaction) => sum + toNumber(transaction.amount), 0);
   const treasuryExpenses = expenses.filter((expense) => isInPeriod(expense)
+    && String(expense.payment_source || '').toLowerCase() !== 'client'
     && !expense.bank_id && String(expense.payment_source || 'treasury').toLowerCase() !== 'bank')
     .reduce((sum, expense) => sum + toNumber(expense.amount), 0);
   const dailyInflow = (cashSales + collections) / historyDays;

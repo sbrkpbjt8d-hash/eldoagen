@@ -140,7 +140,9 @@ export default function ClientsPage() {
       .reduce((balance, movement) => {
         const amountChange = movement.type === 'payment'
           ? -movement.amount
-          : movement.type === 'settlement' && movement.notes.includes('خصم/تخفيض')
+          : movement.type === 'settlement' && (
+            movement.notes.includes('خصم/تخفيض') || movement.notes.includes('[[expense_id:')
+          )
             ? -movement.amount
             : movement.amount;
         return balance + amountChange;
@@ -178,7 +180,8 @@ export default function ClientsPage() {
     type: tx.type === 'opening_balance' ? 'opening_balance' : tx.type === 'settlement' ? 'settlement' : 'payment',
     amount: Number(tx.amount || 0),
     destination: tx.destination,
-    notes: tx.notes || '-',
+    isClientExpense: String(tx.notes || '').includes('[[expense_id:'),
+    notes: String(tx.notes || '-').replace(/\s*\[\[expense_id:[^\]]+\]\]/g, '').trim() || '-',
     actorName: tx.actor_name || 'غير معروف',
   }));
 
@@ -196,7 +199,7 @@ export default function ClientsPage() {
   const statementWithBalance = statementByDate.reduce((statement, tx) => {
     const amountChange = tx.type === 'payment'
       ? -tx.amount
-      : tx.type === 'settlement' && tx.notes.includes('خصم/تخفيض')
+      : tx.type === 'settlement' && (tx.notes.includes('خصم/تخفيض') || tx.isClientExpense)
         ? -tx.amount
         : tx.type === 'invoice' && tx.isCash
           ? 0

@@ -538,6 +538,7 @@ export default function TreasuryPage() {
   // تصفية المصروفات
   const formattedExpenses = expenses
     .filter(exp => {
+      if (exp.payment_source === 'client') return false;
       const itemBankId = String(exp.bank_id || '').trim().toLowerCase();
       const itemBank = String(exp.bank || '').trim().toLowerCase();
       const itemNotes = String(exp.notes || '').toLowerCase();
@@ -576,7 +577,7 @@ export default function TreasuryPage() {
     .filter(tx => {
       const isOpening = String(tx.type || '').toLowerCase().includes('open') || String(tx.notes || '').toLowerCase().includes('افتتاحي');
       const isSettlement = String(tx.notes || '').startsWith('تسوية (');
-      if (isOpening || isSettlement) return false;
+      if (isOpening || isSettlement || String(tx.type || '').toLowerCase() === 'settlement') return false;
 
       return true;
     })

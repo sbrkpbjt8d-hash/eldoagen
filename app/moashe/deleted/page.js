@@ -60,8 +60,11 @@ export default function DeletedRecordsPage() {
 
   const restoreMutation = useMutation({
     mutationFn: restoreDeletedRecord,
-    onSuccess: async () => {
+    onSuccess: async (restoredRecord) => {
       await queryClient.invalidateQueries();
+      if (restoredRecord.collectionName === 'expenses') {
+        await queryClient.invalidateQueries({ queryKey: ['expenses'], refetchType: 'all' });
+      }
       setRestoreConfirmRecord(null);
     },
   });
