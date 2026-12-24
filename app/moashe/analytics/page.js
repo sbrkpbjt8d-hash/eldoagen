@@ -7,6 +7,7 @@ import {
   buildCreditAnalytics,
   buildMonthlyFactoryPerformance,
 } from '../../lib/factory-analytics';
+import { calculateTreasuryBalance } from '../../lib/treasury-balance';
 
 const collectionNames = [
   'khamat_moashe',
@@ -17,6 +18,7 @@ const collectionNames = [
   'expenses',
   'supplier_transactions',
   'treasury',
+  'treasury_transactions',
 ];
 
 const formatMoney = (value) => `${Number(value || 0).toLocaleString('ar-EG', { maximumFractionDigits: 0 })} ج.م`;
@@ -68,11 +70,10 @@ export default function FactoryAnalyticsPage() {
           sort: '-created',
           requestKey: null,
           ...(name === 'expenses' ? { expand: 'category_id' } : {}),
-        }).catch(() => [])
+        })
       )));
       return Object.fromEntries(collectionNames.map((name, index) => [name, records[index]]));
     },
-    staleTime: 60_000,
     refetchOnWindowFocus: true,
   });
 
@@ -84,14 +85,19 @@ export default function FactoryAnalyticsPage() {
   const expenses = data.expenses || [];
   const supplierTransactions = data.supplier_transactions || [];
   const treasuryRecords = data.treasury || [];
-  const treasury = [...treasuryRecords].sort((first, second) => (
-    new Date(second.updated || second.created || 0) - new Date(first.updated || first.created || 0)
-  )).find((record) => record.balance !== undefined || record.opening_balance !== undefined);
+  const currentTreasuryBalance = calculateTreasuryBalance({
+    treasuryRecords,
+    expenses,
+    clientTransactions,
+    supplierTransactions,
+    salesInvoices: invoices,
+    treasuryTransactions: data.treasury_transactions || [],
+  });
 
   const now = new Date();
   const creditAnalytics = buildCreditAnalytics({ clients, invoices, transactions: clientTransactions, now });
   const cashForecast = buildCashForecast({
-    treasury,
+    treasuryBalance: currentTreasuryBalance,
     invoices,
     clientTransactions,
     supplierTransactions,
@@ -147,6 +153,8 @@ export default function FactoryAnalyticsPage() {
       {isError && <div role="alert" className="border border-rose-300 bg-rose-50 p-4 text-sm font-bold text-rose-800">تعذر تحميل بعض بيانات التحليلات من PocketBase.</div>}
       {isLoading ? (
         <div className="border-y border-slate-200 py-16 text-center text-sm font-bold text-slate-500">جارٍ تجميع بيانات المبيعات والتشغيل والتحصيل...</div>
+      ) : isError ? (
+        <div role="alert" className="border-y border-rose-200 py-16 text-center text-sm font-bold text-rose-700">لن تُعرض نتائج جزئية لأن بيانات التحليلات غير مكتملة. أعد المحاولة بعد استعادة الاتصال.</div>
       ) : (
         <>
           <nav aria-label="أقسام التحليلات" className="flex flex-wrap gap-x-6 gap-y-2 border-b border-slate-200 pb-3 text-sm font-bold">

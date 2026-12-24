@@ -5,6 +5,7 @@ import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { moveToTrash } from '../../lib/moveToTrash';
 import { useReactToPrint } from 'react-to-print';
+import { invalidateTreasuryReportQueries, selectTreasuryRecord, syncTreasuryBalance } from '../../lib/treasury-balance';
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
@@ -137,11 +138,9 @@ export default function BanksPage() {
 
   const { data: treasuryRecords = [] } = useQuery({
     queryKey: ['treasury'],
-    queryFn: async () => pb.collection('treasury').getFullList({ sort: '-updated,-created' }).catch(() => []),
+    queryFn: () => pb.collection('treasury').getFullList(),
   });
-
-  const sortedTreasuryRecords = [...treasuryRecords].sort((a, b) => new Date(b.updated || b.created || 0) - new Date(a.updated || a.created || 0));
-  const treasury = sortedTreasuryRecords.find((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance')) || sortedTreasuryRecords[0] || null;
+  const treasury = selectTreasuryRecord(treasuryRecords);
 
   // إضافة بنك جديد (متاحة للجميع)
   const addBankMutation = useMutation({
@@ -299,14 +298,11 @@ export default function BanksPage() {
           balance: destinationBalance + amount,
           actor_name: actorName,
         });
-      } else {
-        await pb.collection('treasury').update(treasury.id, {
-          balance: Number(treasury.balance ?? treasury.opening_balance ?? 0) + amount,
-        });
       }
 
+      let transferTransaction;
       try {
-        return await pb.collection('treasury_transactions').create({
+        transferTransaction = await pb.collection('treasury_transactions').create({
           type: 'purchase',
           movement_type: 'bank_transfer',
           source_type: 'bank',
@@ -331,18 +327,17 @@ export default function BanksPage() {
             balance: destinationStoredBalance,
             actor_name: actorName,
           });
-        } else {
-          await pb.collection('treasury').update(treasury.id, {
-            balance: Number(treasury.balance ?? treasury.opening_balance ?? 0),
-          });
         }
         throw error;
       }
+      if (transferDestination === 'treasury') await syncTreasuryBalance(pb);
+      return transferTransaction;
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['banks'] });
       await queryClient.invalidateQueries({ queryKey: ['treasury'] });
       await queryClient.invalidateQueries({ queryKey: ['treasury_transactions_banks'] });
+      await invalidateTreasuryReportQueries(queryClient);
       setTransferModal(false);
       setTransferSourceBankId('');
       setTransferDestination('treasury');

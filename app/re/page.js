@@ -4,6 +4,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../lib/pocketbase';
 import { useReactToPrint } from 'react-to-print';
 import { isSupplierSettlement } from '../lib/supplier-transactions';
+import { calculateTreasuryBalance, fetchTreasuryBalanceSnapshot } from '../lib/treasury-balance';
+import { calculateClientLedgerBalance, normalizeClientName } from '../lib/client-ledger';
+import { buildProductStockValuation } from '../lib/product-stock-valuation';
 
 const money = value => {
   const numericValue = Number(value || 0);
@@ -11,6 +14,7 @@ const money = value => {
   return `${numericValue < 0 ? '-' : ''}${absValue.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م`;
 };
 
+const inventoryMoney = value => `${Number(value || 0).toLocaleString('ar-EG', { maximumFractionDigits: 3 })} ج.م`;
 const dateValue = value => String(value || '').slice(0, 10);
 const reportCapitalStorageKey = 'factory_erp_report_opening_capital';
 
@@ -81,11 +85,22 @@ export default function ReportsPage() {
   });
   const [openingCapitalError, setOpeningCapitalError] = useState('');
 
-  const fetchRecords = (collection, options = {}) => pb.collection(collection).getFullList(options).catch(() => []);
+  const fetchRecords = (collection, options = {}) => pb.collection(collection).getFullList(options);
   const { data: materials = [] } = useQuery({ queryKey: ['report_materials'], queryFn: () => fetchRecords('khamat_moashe') });
   const { data: productsStock = [] } = useQuery({ queryKey: ['report_products_stock'], queryFn: () => fetchRecords('products_stock') });
+  const { data: productStockTransactions = [] } = useQuery({
+    queryKey: ['report_product_stock_transactions'],
+    queryFn: () => fetchRecords('product_stock_transactions'),
+  });
+  const { data: productionOrders = [] } = useQuery({
+    queryKey: ['report_production_orders'],
+    queryFn: () => fetchRecords('production_orders'),
+  });
   const { data: recipes = [] } = useQuery({ queryKey: ['report_recipes'], queryFn: () => fetchRecords('products_recipes') });
-  const { data: treasuryRecords = [] } = useQuery({ queryKey: ['report_treasury'], queryFn: () => fetchRecords('treasury') });
+  const treasuryBalanceQuery = useQuery({
+    queryKey: ['report_treasury_balance'],
+    queryFn: () => fetchTreasuryBalanceSnapshot(pb),
+  });
   const { data: banks = [] } = useQuery({ queryKey: ['report_banks'], queryFn: () => fetchRecords('banks') });
   const { data: expenseCategories = [] } = useQuery({ queryKey: ['report_expense_categories'], queryFn: () => fetchRecords('expense_categories') });
   const { data: clients = [] } = useQuery({ queryKey: ['report_clients'], queryFn: () => fetchRecords('clientsmoashe') });
@@ -118,120 +133,20 @@ export default function ReportsPage() {
   });
   const { data: treasuryTransactions = [] } = useQuery({ queryKey: ['report_treasury_transactions'], queryFn: () => fetchRecords('treasury_transactions') });
 
-  const sortedTreasuryRecords = [...treasuryRecords].sort((first, second) => (
-    new Date(second.updated || second.created || 0) - new Date(first.updated || first.created || 0)
+  const hasReportDataError = queryClient.getQueryCache().getAll().some((query) => (
+    String(query.queryKey?.[0] || '').startsWith('report_') && query.state.status === 'error'
   ));
-  const treasury = sortedTreasuryRecords.find((record) => (
-    Object.prototype.hasOwnProperty.call(record, 'opening_balance')
-  )) || sortedTreasuryRecords[0] || {};
-  const hasTreasuryOpeningRecord = treasuryRecords.some((record) => (
-    Object.prototype.hasOwnProperty.call(record, 'opening_balance')
+  const hasReportDataPending = queryClient.getQueryCache().getAll().some((query) => (
+    String(query.queryKey?.[0] || '').startsWith('report_')
+    && (query.state.status === 'pending' || query.state.fetchStatus === 'fetching')
   ));
-  const treasuryOpeningBalance = hasTreasuryOpeningRecord && treasury
-    ? Number(treasury.opening_balance || 0)
-    : 0;
+  const treasury = treasuryBalanceQuery.data?.treasury;
+  const treasuryOpeningBalance = Number(treasury?.opening_balance || 0);
   const openingCapital = reportOpeningCapital ?? treasuryOpeningBalance;
 
-  const treasuryMovementEntries = [
-    ...expenses
-      .filter((expense) => {
-        const itemBankId = String(expense.bank_id || '').trim().toLowerCase();
-        const itemBank = String(expense.bank || '').trim().toLowerCase();
-        const itemNotes = String(expense.notes || '').toLowerCase();
-        const categoryName = String(expense.expand?.category_id?.name || '').toLowerCase();
-        const isBankExpense = itemBankId !== '' && itemBankId !== 'null' && itemBankId !== 'treasury' && itemBankId !== 'الخزنة';
-        const isBankNamed = itemBank !== '' && itemBank !== 'null' && !itemBank.includes('خزن');
-        const isBankNote = itemNotes.includes('بنك') || itemNotes.includes('تحويل بنكي') || itemNotes.includes('visa');
-        const isBankCategory = categoryName.includes('بنك');
-        return !(isBankExpense || isBankNamed || isBankNote || isBankCategory);
-      })
-      .map((expense) => ({
-        amount: -Number(expense.amount || 0),
-        date: expense.date || expense.created || '',
-      })),
-    ...supplierLedgerTransactions
-      .filter((transaction) => {
-        const transactionType = String(transaction.type || '').toLowerCase();
-        const transactionNotes = String(transaction.notes || '').toLowerCase();
-        const isOpening = transactionType.includes('open') || transactionNotes.includes('افتتاحي');
-        const isCashMovement = ['treasury', 'خزنة', 'كاش', ''].includes(String(transaction.destination || '').trim());
-        return !isOpening && isCashMovement;
-      })
-      .map((transaction) => ({
-        amount: -Number(transaction.amount || 0),
-        date: transaction.date || transaction.created || '',
-      })),
-    ...clientTransactions
-      .filter((transaction) => {
-        const isOpening = String(transaction.type || '').toLowerCase().includes('open') || String(transaction.notes || '').toLowerCase().includes('افتتاحي');
-        const isSettlement = String(transaction.notes || '').startsWith('تسوية (');
-        return !isOpening && !isSettlement && ['treasury', 'خزنة', 'كاش', ''].includes(String(transaction.destination || ''));
-      })
-      .map((transaction) => ({
-        amount: Number(transaction.amount || 0),
-        date: transaction.date || transaction.created || '',
-      })),
-    ...salesInvoices
-      .filter((invoice) => {
-        if (String(invoice.status || '') === 'مرتجع') return false;
-        const paymentType = String(invoice.payment_type || invoice.payment_method || invoice.type || '').toLowerCase();
-        return paymentType.includes('cash') || paymentType.includes('كاش') || paymentType.includes('نقدي') || paymentType === '';
-      })
-      .map((invoice) => ({
-        amount: Number(invoice.total_amount || invoice.amount || 0),
-        date: invoice.date || invoice.created || '',
-      })),
-    ...treasuryTransactions
-      .filter((transaction) => {
-        const movementType = String(transaction.movement_type || '').toLowerCase();
-        return movementType === 'sales_return' ||
-          (['other_advance', 'other_advance_return'].includes(movementType) &&
-            String(transaction.source_type || 'treasury') === 'treasury') ||
-          (movementType === 'bank_deposit' && String(transaction.source_type || '') === 'treasury') ||
-          (movementType === 'bank_transfer' && String(transaction.title || '').includes('إلى الخزنة')) ||
-          (movementType === 'cash_deposit' && String(transaction.source_type || '') === 'treasury');
-      })
-      .map((transaction) => {
-        const movementType = String(transaction.movement_type || '').toLowerCase();
-        const title = String(transaction.title || '').toLowerCase();
-        let amount = Number(transaction.amount || 0);
-
-        if (movementType === 'other_advance') {
-          amount *= -1;
-        }
-
-        if (movementType === 'other_advance_return') {
-          amount *= 1;
-        }
-
-        if (movementType === 'bank_deposit' || movementType === 'sales_return') {
-          amount *= -1;
-        }
-
-        if (movementType === 'bank_transfer' && title.includes('إلى الخزنة')) {
-          amount *= 1;
-        }
-
-        if (movementType === 'bank_transfer' && title.includes('من الخزنة')) {
-          amount *= -1;
-        }
-
-        if (movementType === 'cash_deposit') {
-          amount *= 1;
-        }
-
-        if (movementType === 'cash_withdrawal' || movementType === 'withdrawal') {
-          amount *= -1;
-        }
-
-        return { amount, date: transaction.date || transaction.created || transaction.updated || '' };
-      })
-      .filter((transaction) => transaction.date || transaction.amount !== 0),
-  ].filter((entry) => entry.date || entry.amount !== 0).sort((first, second) => (
-    new Date(first.date || 0) - new Date(second.date || 0)
-  ));
-
-  const treasuryBalance = treasuryOpeningBalance + treasuryMovementEntries.reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
+  const treasuryBalance = !treasuryBalanceQuery.isError && treasuryBalanceQuery.data
+    ? calculateTreasuryBalance(treasuryBalanceQuery.data)
+    : null;
 
   const saveOpeningCapitalMutation = useMutation({
     mutationFn: async () => {
@@ -271,18 +186,26 @@ export default function ReportsPage() {
       ? movements.reduce((balance, movement) => balance + movement.amount, 0)
       : Number(supplier.balance || 0);
   };
-  const recipeCost = productName => recipes.filter(item => (item.product_name || item.name) === productName).reduce((sum, item) => {
-    const material = materials.find(record => record.id === (item.raw_material_id || item.material_id));
-    return sum + Number(material?.price || 0) * Number(item.quantity_needed || item.quantity || 0);
-  }, 0) + Number(recipes.find(item => (item.product_name || item.name) === productName)?.other_cost || 0);
-  
-  const productRows = productsStock.map(item => ({
-    name: item.product_name || item.name || 'منتج بدون اسم',
-    quantity: Number(item.stock || item.quantity || 0),
-    unitCost: recipeCost(item.product_name || item.name),
-  })).map(item => ({ ...item, value: item.quantity * item.unitCost }));
+  const productRows = buildProductStockValuation({
+    productsStock,
+    stockTransactions: productStockTransactions,
+    productionOrders,
+    recipes,
+    materials,
+  }).map((item) => ({
+    name: item.product_name,
+    quantity: item.stock,
+    unitCost: item.unit_cost,
+    value: item.total_cost,
+  }));
 
   const productValue = productRows.reduce((sum, item) => sum + item.value, 0);
+  const recipeCost = (productName) => recipes
+    .filter((item) => (item.product_name || item.name) === productName)
+    .reduce((sum, item) => {
+      const material = materials.find((record) => record.id === (item.raw_material_id || item.material_id));
+      return sum + Number(material?.price || 0) * Number(item.quantity_needed || item.quantity || 0);
+    }, 0) + Number(recipes.find((item) => (item.product_name || item.name) === productName)?.other_cost || 0);
   const linkedBankId = (value) => String(typeof value === 'string' ? value : value?.id || '').trim();
   const getBankTransactionSignedAmount = (transaction) => {
     if (transaction.movementType === 'bank_adjustment') return Number(transaction.amount || 0);
@@ -328,12 +251,17 @@ export default function ReportsPage() {
     ), 0);
   };
   const banksBalance = banks.reduce((sum, bank) => sum + getBankLedgerBalance(bank), 0);
-  const customerDebts = clients.reduce((sum, item) => sum + Number(item.balance || 0), 0);
+  const customerDebts = clients.reduce(
+    (sum, client) => sum + calculateClientLedgerBalance(client, allClientTransactions, salesInvoices),
+    0,
+  );
   const supplierDebts = suppliers.reduce((sum, supplier) => sum + getSupplierLedgerBalance(supplier), 0);
   
-  const currentCapital = materialValue + productValue + treasuryBalance + banksBalance + customerDebts - supplierDebts;
-  const profitLossValue = currentCapital - openingCapital;
-  const isProfit = profitLossValue >= 0;
+  const currentCapital = treasuryBalance === null
+    ? null
+    : materialValue + productValue + treasuryBalance + banksBalance + customerDebts - supplierDebts;
+  const profitLossValue = currentCapital === null ? null : currentCapital - openingCapital;
+  const isProfit = profitLossValue !== null && profitLossValue >= 0;
 
   const inPeriod = record => {
     const date = dateValue(record.created || record.date);
@@ -471,14 +399,7 @@ export default function ReportsPage() {
   const periodAllClientPayments = allClientTransactions.filter(transaction => (
     inPeriod(transaction) && String(transaction.type || '').toLowerCase() === 'payment'
   ));
-  const normalizeReportCustomerName = (value) => String(value || '')
-    .normalize('NFKC')
-    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const normalizeReportCustomerName = normalizeClientName;
 
   const customerCollections = periodAllClientPayments.reduce((map, transaction) => {
     const linkedClient = clients.find(client => client.id === transaction.client_id);
@@ -494,36 +415,11 @@ export default function ReportsPage() {
       String(client.name || '').normalize('NFKC').replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/\s+/g, ' ').trim() === normalizedName
     ));
     const key = linkedClient ? `id:${linkedClient.id}` : `name:${normalizedName}`;
-    const customerTransactions = allClientTransactions
-      .filter((transaction) => linkedClient
-        ? String(transaction.client_id || '') === String(linkedClient.id)
-        : normalizeReportCustomerName(transaction.client_name || transaction.name || '') === normalizedName)
-      .map((transaction) => ({
-        type: transaction.type === 'opening_balance' ? 'opening_balance' : transaction.type === 'settlement' ? 'settlement' : 'payment',
-        amount: Number(transaction.amount || 0),
-        notes: transaction.notes || '-',
-        date: transaction.created || transaction.date,
-      }));
-    const customerInvoices = salesInvoices
-      .filter((invoice) => linkedClient
-        ? String(invoice.customer_id || '') === String(linkedClient.id) || normalizeReportCustomerName(invoice.customer_name) === normalizedName
-        : normalizeReportCustomerName(invoice.customer_name) === normalizedName)
-      .map((invoice) => ({
-        type: 'invoice',
-        amount: Number(invoice.total_amount || 0),
-        notes: '',
-        date: invoice.created || invoice.date,
-      }));
-    const currentDebt = [...customerTransactions, ...customerInvoices]
-      .sort((first, second) => new Date(first.date || 0) - new Date(second.date || 0))
-      .reduce((balance, movement) => {
-        const amountChange = movement.type === 'payment'
-          ? -movement.amount
-          : movement.type === 'settlement' && movement.notes.includes('خصم/تخفيض')
-            ? -movement.amount
-            : movement.amount;
-        return balance + amountChange;
-      }, 0);
+    const currentDebt = calculateClientLedgerBalance(
+      linkedClient || { name: row.name },
+      allClientTransactions,
+      salesInvoices,
+    );
 
     return { ...row, collections: customerCollections[key] || 0, currentDebt };
   });
@@ -603,12 +499,23 @@ export default function ReportsPage() {
         </div>
       </div>
 
+      {hasReportDataError && (
+        <div role="alert" className="rounded-2xl border border-red-300 bg-red-50 p-4 text-sm font-bold text-red-800">
+          تعذر تحميل بعض بيانات التقارير من PocketBase؛ الأرقام المعتمدة على البيانات غير المكتملة غير موثوقة. حدّث الصفحة بعد معالجة الاتصال.
+        </div>
+      )}
+      {!hasReportDataError && hasReportDataPending && (
+        <div role="status" className="rounded-2xl border border-blue-200 bg-blue-50 p-4 text-sm font-bold text-blue-800">
+          جارٍ تحميل بيانات التقارير؛ ستكتمل الأرقام بعد انتهاء الجلب.
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* رأس المال الحالي */}
         <div className="bg-slate-900 text-white p-6 rounded-3xl shadow-xl space-y-2">
           <p className="text-xs text-slate-300 font-bold">رأس المال الحالي</p>
-          <h2 className="text-3xl font-black">{money(currentCapital)}</h2>
-          <p className="text-xs text-amber-400 font-bold pt-1">({convertToArabicWords(currentCapital)})</p>
+          <h2 className="text-3xl font-black">{currentCapital === null ? 'غير متاح' : money(currentCapital)}</h2>
+          {currentCapital !== null && <p className="text-xs text-amber-400 font-bold pt-1">({convertToArabicWords(currentCapital)})</p>}
           <p className="text-xs text-slate-300 pt-2 border-t border-slate-800">الخامات + المنتجات + الخزنة +البنوك + مستحقات العملاء - مستحقات الموردين</p>
         </div>
 
@@ -640,11 +547,11 @@ export default function ReportsPage() {
         </div>
 
         {/* الربح أو الخسارة */}
-        <div className={`p-6 rounded-3xl shadow-xl text-white space-y-2 ${isProfit ? 'bg-emerald-600' : 'bg-red-600'}`}>
+        <div className={`p-6 rounded-3xl shadow-xl text-white space-y-2 ${profitLossValue === null ? 'bg-slate-600' : isProfit ? 'bg-emerald-600' : 'bg-red-600'}`}>
           <p className="text-xs font-bold opacity-80">الفرق / الربح أو الخسارة</p>
-          <h2 className="text-3xl font-black">{money(profitLossValue)}</h2>
-          <p className="text-xs font-bold opacity-90 pt-1">({convertToArabicWords(profitLossValue)})</p>
-          <p className="text-xs opacity-80 pt-2 border-t border-white/20">{isProfit ? 'ربح' : 'خسارة'} • يتغير تلقائيًا مع تغير الأصول والالتزامات</p>
+          <h2 className="text-3xl font-black">{profitLossValue === null ? 'غير متاح' : money(profitLossValue)}</h2>
+          {profitLossValue !== null && <p className="text-xs font-bold opacity-90 pt-1">({convertToArabicWords(profitLossValue)})</p>}
+          <p className="text-xs opacity-80 pt-2 border-t border-white/20">{profitLossValue === null ? 'تعذر تحميل بيانات الخزنة' : `${isProfit ? 'ربح' : 'خسارة'} • يتغير تلقائيًا مع تغير الأصول والالتزامات`}</p>
         </div>
       </div>
 
@@ -660,9 +567,15 @@ export default function ReportsPage() {
           <div key={label} className="bg-white border rounded-2xl p-4 space-y-1.5 flex flex-col justify-between">
             <div>
               <p className="text-[11px] text-gray-500 font-bold">{label}</p>
-              <p className={`text-lg font-black mt-1 ${color}`}>{money(value)}</p>
+              <p className={`text-lg font-black mt-1 ${color}`}>
+                {label === 'رصيد الخزنة' && treasuryBalance === null
+                  ? 'غير متاح'
+                  : label === 'قيمة المنتجات' ? inventoryMoney(value) : money(value)}
+              </p>
             </div>
-            <p className="text-[10px] text-gray-500 font-bold pt-1 border-t border-gray-100">({convertToArabicWords(value)})</p>
+              <p className="text-[10px] text-gray-500 font-bold pt-1 border-t border-gray-100">
+                {label === 'رصيد الخزنة' && treasuryBalance === null ? 'تعذر تحميل بيانات الخزنة' : `(${convertToArabicWords(value)})`}
+              </p>
           </div>
         ))}
       </div>
@@ -887,7 +800,7 @@ export default function ReportsPage() {
                   <td className="p-3 font-bold">{row.name}</td>
                   <td className="p-3">{row.quantity.toLocaleString()}</td>
                   <td className="p-3">{money(row.unitCost)}</td>
-                  <td className="p-3 font-black text-indigo-700">{money(row.value)}</td>
+                  <td className="p-3 font-black text-indigo-700">{inventoryMoney(row.value)}</td>
                 </tr>
               ))}
               {!productRows.length && <tr><td colSpan="4" className="p-6 text-center text-gray-400">لا توجد منتجات في المخزن.</td></tr>}

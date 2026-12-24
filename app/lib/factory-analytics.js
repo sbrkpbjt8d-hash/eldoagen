@@ -228,7 +228,7 @@ export function buildCreditAnalytics({ clients, invoices, transactions, now = ne
   return { clients: clientRows, totalReceivables, creditSales, dso, averageCollectionGap };
 }
 
-export function buildCashForecast({ treasury, invoices, clientTransactions, supplierTransactions, expenses, now = new Date(), historyDays = 90 }) {
+export function buildCashForecast({ treasuryBalance, invoices, clientTransactions, supplierTransactions, expenses, now = new Date(), historyDays = 90 }) {
   const nowTime = now.getTime();
   const periodStart = nowTime - historyDays * DAY_MS;
   const isInPeriod = (record) => {
@@ -253,7 +253,7 @@ export function buildCashForecast({ treasury, invoices, clientTransactions, supp
     .reduce((sum, expense) => sum + toNumber(expense.amount), 0);
   const dailyInflow = (cashSales + collections) / historyDays;
   const dailyOutflow = (supplierPayments + treasuryExpenses) / historyDays;
-  const currentBalance = toNumber(treasury?.balance ?? treasury?.opening_balance);
+  const currentBalance = toNumber(treasuryBalance);
   const projectedInflows = dailyInflow * 30;
   const projectedOutflows = dailyOutflow * 30;
   const projectedBalance = currentBalance + projectedInflows - projectedOutflows;

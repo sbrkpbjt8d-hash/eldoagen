@@ -4,6 +4,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { invalidateTreasuryReportQueries, syncTreasuryBalance } from '../../lib/treasury-balance';
 import { useReactToPrint } from 'react-to-print';
 const currentUserName = localStorage.getItem('userName') || 'مسؤول النظام';
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -526,6 +527,7 @@ export default function SalesInvoicesPage() {
         invoiceData.invoice_number = getNextInvoiceNumber();
         savedInvoice = await pb.collection('sales_invoices').create(invoiceData);
       }
+      await syncTreasuryBalance(pb);
 
       if (paymentType === 'credit' && customerType === 'registered' && selectedCustomer) {
         const custRecord = await pb.collection('clientsmoashe').getOne(selectedCustomer).catch(() => null);
@@ -542,14 +544,6 @@ export default function SalesInvoicesPage() {
       }
 
       if (!editingInvoiceId && paymentType === 'cash' && netTotal > 0) {
-        const treasuryRecords = await pb.collection('treasury').getFullList().catch(() => []);
-        const treasury = treasuryRecords[0];
-        const newBalance = roundMoney(Number(treasury?.balance || 0) + netTotal);
-        if (treasury) {
-          await pb.collection('treasury').update(treasury.id, { balance: newBalance });
-        } else {
-          await pb.collection('treasury').create({ balance: newBalance, opening_balance: 0 });
-        }
         await pb.collection('treasury_transactions').create({
           type: 'sale',
           amount: netTotal,
@@ -562,7 +556,7 @@ export default function SalesInvoicesPage() {
 
       return savedInvoice;
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['sales_invoices'] });
       queryClient.invalidateQueries({ queryKey: ['khamat_moashe'] });
       queryClient.invalidateQueries({ queryKey: ['products_stock'] });
@@ -572,6 +566,7 @@ export default function SalesInvoicesPage() {
       queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] });
       queryClient.invalidateQueries({ queryKey: ['treasury'] });
       queryClient.invalidateQueries({ queryKey: ['invoices_logs'] });
+      await invalidateTreasuryReportQueries(queryClient);
       showToast(editingInvoiceId ? '✨ تم تعديل الفاتورة وتحديث المخازن وسجل التعديلات بنجاح!' : `🚀 تم إصدار الفاتورة (${paymentType === 'credit' ? 'آجل وتسجيلها على العميل' : 'كاش'}) بنجاح!`);
       resetForm();
     },
@@ -631,6 +626,7 @@ const deleteInvoiceMutation = useMutation({
         invoice.invoice_number || invoice.customer_name || invoice.id,
         { allowNonAdmin: true },
       );
+      await syncTreasuryBalance(pb);
 
       const invDiscount = invoice.discount !== undefined ? invoice.discount : (invoice.discount_amount || 0);
 
@@ -652,7 +648,7 @@ const deleteInvoiceMutation = useMutation({
 
       return deletedRes;
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['sales_invoices'] });
       queryClient.invalidateQueries({ queryKey: ['khamat_moashe'] });
       queryClient.invalidateQueries({ queryKey: ['products_stock'] });
@@ -660,6 +656,8 @@ const deleteInvoiceMutation = useMutation({
       queryClient.invalidateQueries({ queryKey: ['customers'] });
       queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] });
       queryClient.invalidateQueries({ queryKey: ['invoices_logs'] });
+      queryClient.invalidateQueries({ queryKey: ['treasury'] });
+      await invalidateTreasuryReportQueries(queryClient);
       showToast('🗑️ تم حذف الفاتورة واسترجاع المخزون وتحديث حساب العميل وتسجيل حركة الحذف بنجاح.');
     },
     onError: (error) => {

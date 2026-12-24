@@ -6,6 +6,7 @@ import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { moveToTrash } from '../../lib/moveToTrash';
 import { useReactToPrint } from 'react-to-print';
 import { isSupplierSettlement } from '../../lib/supplier-transactions';
+import { calculateTreasuryBalance, getTreasuryMovementEntries, invalidateTreasuryReportQueries, selectTreasuryRecord, setTreasuryOpeningBalance, syncTreasuryBalance } from '../../lib/treasury-balance';
 
 const EGYPT_TIME_ZONE = 'Africa/Cairo';
 const EGYPT_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
@@ -115,8 +116,7 @@ export default function TreasuryPage() {
     queryFn: () => pb.collection('treasury').getFullList({ sort: '-updated,-created' }),
   });
   const treasuryRecords = treasuryRecordsQuery.data || [];
-  const sortedTreasuryRecords = [...treasuryRecords].sort((a, b) => new Date(b.updated || b.created || 0) - new Date(a.updated || a.created || 0));
-  const treasury = sortedTreasuryRecords.find((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance')) || sortedTreasuryRecords[0] || null;
+  const treasury = selectTreasuryRecord(treasuryRecords);
   const hasTreasuryOpeningRecord = treasuryRecords.some((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance'));
   const openingBalance = hasTreasuryOpeningRecord && treasury ? Number(treasury.opening_balance || 0) : 0;
   const effectiveOpeningBalance = openingBalance;
@@ -287,7 +287,7 @@ export default function TreasuryPage() {
 
   // Mutation لحفظ الرصيد الافتتاحي
   const saveOpeningBalanceMutation = useMutation({
-    mutationFn: async () => withBestEffortRollback(async (registerRollback) => {
+    mutationFn: async () => {
       ensureTreasuryDataReady();
       if (!isAdmin) {
         throw new Error('عذراً، غير مسموح لك بتعديل الرصيد الافتتاحي. هذه الصلاحية للأدمن فقط.');
@@ -296,20 +296,11 @@ export default function TreasuryPage() {
       const val = parseFloat(openingBalanceInput);
       if (isNaN(val)) throw new Error('الرصيد الافتتاحي غير صالح');
       await ensureLatestBalanceSnapshot();
-
-      if (treasury) {
-        return await updateWithRollback('treasury', treasury, {
-          opening_balance: val,
-          balance: roundMoney(currentBalance - openingBalance + val),
-        }, registerRollback);
-      }
-      return await createWithRollback('treasury', {
-        opening_balance: val,
-        balance: roundMoney(currentBalance - openingBalance + val),
-      }, registerRollback);
-    }),
+      await setTreasuryOpeningBalance(pb, val);
+    },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['treasury'] });
+      await invalidateTreasuryReportQueries(queryClient);
       showToast('✨ تم حفظ الرصيد الافتتاحي بنجاح!');
     },
     onError: (err) => showToast('❌ خطأ: ' + err.message, 'error'),
@@ -317,13 +308,16 @@ export default function TreasuryPage() {
 
   // Mutation لحذف حركة وإرجاع تأثيرها على الأرصدة المرتبطة
   const deleteTransactionMutation = useMutation({
-    mutationFn: async ({ id, collectionName, signedAmount }) => withBestEffortRollback(async (registerRollback) => {
+    mutationFn: async ({ id, collectionName }) => withBestEffortRollback(async (registerRollback) => {
       ensureTreasuryDataReady();
       const transaction = collectionName === 'treasury_transactions'
         ? await pb.collection(collectionName).getOne(id)
         : null;
       const movementType = String(transaction?.movement_type || '').toLowerCase();
-      const isBankTransferToTreasury = movementType === 'bank_transfer' && String(transaction?.title || '').includes('إلى الخزنة');
+      const isBankTransferToTreasury = movementType === 'bank_transfer' && (
+        String(transaction?.destination_type || '').toLowerCase() === 'treasury'
+        || String(transaction?.title || '').includes('إلى الخزنة')
+      );
       await ensureLatestBalanceSnapshot({
         includeBanks: movementType === 'bank_deposit' || isBankTransferToTreasury,
       });
@@ -335,11 +329,6 @@ export default function TreasuryPage() {
           await updateWithRollback('banks', bank, {
             balance: Math.max(0, Number(bank.balance || 0) - Number(transaction.amount || 0)),
           }, registerRollback);
-          if (treasury?.id) {
-            await updateWithRollback('treasury', treasury, {
-              balance: roundMoney(currentBalance + Number(transaction.amount || 0)),
-            }, registerRollback);
-          }
         }
         if (isBankTransferToTreasury) {
           const bank = banks.find(item => item.id === transaction.bank_id);
@@ -347,34 +336,11 @@ export default function TreasuryPage() {
           await updateWithRollback('banks', bank, {
             balance: roundMoney(Number(bank.balance || 0) + Number(transaction.amount || 0)),
           }, registerRollback);
-          if (treasury?.id) {
-            await updateWithRollback('treasury', treasury, {
-              balance: roundMoney(currentBalance - Number(transaction.amount || 0)),
-            }, registerRollback);
-          }
         }
-        if (movementType === 'cash_deposit' && treasury?.id) {
-          await updateWithRollback('treasury', treasury, {
-            balance: roundMoney(currentBalance - Number(transaction.amount || 0)),
-          }, registerRollback);
-        }
-        if (
-          treasury?.id &&
-          Number.isFinite(Number(signedAmount)) &&
-          movementType !== 'bank_deposit' &&
-          movementType !== 'cash_deposit' &&
-          !isBankTransferToTreasury
-        ) {
-          await updateWithRollback('treasury', treasury, {
-            balance: roundMoney(currentBalance - Number(signedAmount)),
-          }, registerRollback);
-        }
-      } else if (treasury?.id && Number.isFinite(Number(signedAmount))) {
-        await updateWithRollback('treasury', treasury, {
-          balance: roundMoney(currentBalance - Number(signedAmount)),
-        }, registerRollback);
       }
-      return await archiveAndDeleteRecord(collectionName, id, undefined, { allowNonAdmin: true });
+      const archivedRecord = await archiveAndDeleteRecord(collectionName, id, undefined, { allowNonAdmin: true });
+      await syncTreasuryBalance(pb);
+      return archivedRecord;
     }),
     onSuccess: async () => {
       await Promise.all([
@@ -386,6 +352,7 @@ export default function TreasuryPage() {
         queryClient.invalidateQueries({ queryKey: ['treasury'] }),
         queryClient.invalidateQueries({ queryKey: ['banks'] }),
       ]);
+      await invalidateTreasuryReportQueries(queryClient);
       showToast('🗑️ تم حذف الحركة بنجاح وتحديث الرصيد!');
     },
     onError: (err) => showToast('❌ فشل الحذف: ' + err.message, 'error'),
@@ -404,20 +371,11 @@ export default function TreasuryPage() {
       await ensureLatestBalanceSnapshot({ includeBanks: true });
 
       const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
-      const treasuryTargetBalance = roundMoney(currentBalance - amount);
-      if (treasury?.id) {
-        await updateWithRollback('treasury', treasury, { balance: treasuryTargetBalance }, registerRollback);
-      } else {
-        await createWithRollback('treasury', {
-          opening_balance: 0,
-          balance: treasuryTargetBalance,
-        }, registerRollback);
-      }
       await updateWithRollback('banks', bank, {
         balance: roundMoney(Number(bank.balance || 0) + amount),
         actor_name: actorName,
       }, registerRollback);
-      return await createTreasuryTransactionWithServerDate({
+      const transaction = await createTreasuryTransactionWithServerDate({
         type: 'purchase',
         movement_type: 'bank_deposit',
         source_type: 'treasury',
@@ -427,6 +385,8 @@ export default function TreasuryPage() {
         notes: depositNotes.trim() || 'إيداع بنكي',
         actor_name: actorName,
       }, registerRollback);
+      await syncTreasuryBalance(pb);
+      return transaction;
     }),
     onSuccess: async () => {
       await Promise.all([
@@ -435,6 +395,7 @@ export default function TreasuryPage() {
         queryClient.invalidateQueries({ queryKey: ['treasury_transactions_treasury'] }),
         queryClient.invalidateQueries({ queryKey: ['treasury_transactions_banks'] }),
       ]);
+      await invalidateTreasuryReportQueries(queryClient);
       setDepositBankId('');
       setDepositAmount('');
       setDepositNotes('');
@@ -452,19 +413,7 @@ export default function TreasuryPage() {
       await ensureLatestBalanceSnapshot();
 
       const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
-      const treasuryTargetBalance = roundMoney(currentBalance + amount);
-      if (treasury?.id) {
-        await updateWithRollback('treasury', treasury, {
-          balance: treasuryTargetBalance,
-        }, registerRollback);
-      } else {
-        await createWithRollback('treasury', {
-          opening_balance: 0,
-          balance: treasuryTargetBalance,
-        }, registerRollback);
-      }
-
-      return await createTreasuryTransactionWithServerDate({
+      const transaction = await createTreasuryTransactionWithServerDate({
         type: 'purchase',
         movement_type: 'cash_deposit',
         source_type: 'treasury',
@@ -473,12 +422,15 @@ export default function TreasuryPage() {
         notes: cashDepositDescription.trim(),
         actor_name: actorName,
       }, registerRollback);
+      await syncTreasuryBalance(pb);
+      return transaction;
     }),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['treasury'] }),
         queryClient.invalidateQueries({ queryKey: ['treasury_transactions_treasury'] }),
       ]);
+      await invalidateTreasuryReportQueries(queryClient);
       setCashDepositAmount('');
       setCashDepositDescription('');
       setCashDepositFormOpen(false);
@@ -497,7 +449,6 @@ export default function TreasuryPage() {
       await ensureLatestBalanceSnapshot();
 
       const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
-      const treasuryTargetBalance = roundMoney(currentBalance - amount);
       const transaction = await createTreasuryTransactionWithServerDate({
         type: 'purchase',
         movement_type: 'cash_withdrawal',
@@ -507,12 +458,7 @@ export default function TreasuryPage() {
         notes: reason,
         actor_name: actorName,
       }, registerRollback);
-
-      if (treasury?.id) {
-        await updateWithRollback('treasury', treasury, { balance: treasuryTargetBalance }, registerRollback);
-      } else {
-        await createWithRollback('treasury', { opening_balance: 0, balance: treasuryTargetBalance }, registerRollback);
-      }
+      await syncTreasuryBalance(pb);
 
       return transaction;
     }),
@@ -521,6 +467,7 @@ export default function TreasuryPage() {
         queryClient.invalidateQueries({ queryKey: ['treasury'] }),
         queryClient.invalidateQueries({ queryKey: ['treasury_transactions_treasury'] }),
       ]);
+      await invalidateTreasuryReportQueries(queryClient);
       setCashWithdrawalAmount('');
       setCashWithdrawalReason('');
       setCashWithdrawalFormOpen(false);
@@ -661,22 +608,6 @@ export default function TreasuryPage() {
       };
     });
 
-  const formattedSalesReturns = treasuryTransactions
-    .filter(transaction => String(transaction.movement_type || '').toLowerCase() === 'sales_return')
-    .map(transaction => ({
-      id: transaction.id,
-      collection: 'treasury_transactions',
-      date: transaction.date || transaction.created || transaction.updated,
-      created: transaction.created,
-      updated: transaction.updated,
-      movementType: 'sales_return',
-      title: transaction.title || 'مرتجع فاتورة بيع',
-      amount: Math.abs(Number(transaction.amount || 0)),
-      signedAmount: -Math.abs(Number(transaction.amount || 0)),
-      notes: transaction.notes || 'رد قيمة فاتورة مبيعات',
-      actor: transaction.actor_name || 'غير معروف',
-    }));
-
   const formattedOtherAdvanceTransactions = treasuryTransactions
     .filter(transaction => ['other_advance', 'other_advance_return'].includes(String(transaction.movement_type || '').toLowerCase()))
     .filter(transaction => String(transaction.source_type || 'treasury') === 'treasury')
@@ -775,23 +706,34 @@ export default function TreasuryPage() {
 
   const getTransactionDay = (transaction) => getEgyptDateKey(getTransactionDate(transaction));
 
-
-
+  const treasuryBalanceSnapshot = {
+    treasury,
+    expenses,
+    clientTransactions,
+    supplierTransactions,
+    salesInvoices,
+    treasuryTransactions,
+  };
+  const sharedTreasuryMovements = isTreasuryDataPending || hasTreasuryDataError
+    ? []
+    : getTreasuryMovementEntries(treasuryBalanceSnapshot);
+  const formattedTransactionsById = new Map([
+    ...formattedExpenses,
+    ...formattedClientPayments,
+    ...formattedSupplierPayments,
+    ...formattedSalesInvoices,
+    ...formattedOtherAdvanceTransactions,
+    ...formattedBankDeposits,
+    ...formattedBankTransfers,
+    ...formattedCashDeposits,
+    ...formattedCashWithdrawals,
+  ].map((transaction) => [`${transaction.collection}:${transaction.id}`, transaction]));
 
 // 1. ترتيب الحركات زمنياً من الأقدم للأحدث لبناء الرصيد التراكمي بدقة
-const sortedAscTransactions = [
-  ...formattedExpenses,
-  ...formattedClientPayments,
-  ...formattedSupplierPayments,
-  ...formattedSalesInvoices,
-  ...formattedSalesReturns,
-  ...formattedOtherAdvanceTransactions,
-  ...formattedBankDeposits,
-  ...formattedBankTransfers,
-  ...formattedCashDeposits,
-  ...formattedCashWithdrawals,
-].map((transaction) => ({
+const sortedAscTransactions = sharedTreasuryMovements.map((transaction) => ({
+  ...formattedTransactionsById.get(`${transaction.collection}:${transaction.id}`),
   ...transaction,
+  amount: Math.abs(transaction.signedAmount),
   date: getTransactionDate(transaction),
 })).sort((a, b) => {
   const timestampDifference = getTransactionTimestamp(a) - getTransactionTimestamp(b);
@@ -840,14 +782,15 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
   });
 
   // الرصيد والإجماليات تعتمد على كامل سجل الحركات، بصرف النظر عن فلاتر العرض.
-  const totalDepositsFromTransactions = allTransactions
+  const totalDepositsFromTransactions = sharedTreasuryMovements
     .filter((transaction) => transaction.signedAmount > 0)
-    .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
-  const totalWithdrawalsFromTransactions = allTransactions
+    .reduce((sum, transaction) => sum + transaction.signedAmount, 0);
+  const totalWithdrawalsFromTransactions = sharedTreasuryMovements
     .filter((transaction) => transaction.signedAmount < 0)
-    .reduce((sum, transaction) => sum + Number(Math.abs(transaction.amount || 0)), 0);
-  const calculatedBalanceFromTransactions = effectiveOpeningBalance + totalDepositsFromTransactions - totalWithdrawalsFromTransactions;
-  const currentBalance = roundMoney(calculatedBalanceFromTransactions);
+    .reduce((sum, transaction) => sum + Math.abs(transaction.signedAmount), 0);
+  const currentBalance = isTreasuryDataPending || hasTreasuryDataError
+    ? null
+    : calculateTreasuryBalance(treasuryBalanceSnapshot);
 
   const periodTransactions = allTransactions.filter((transaction) => {
     const transactionDay = getTransactionDay(transaction);
@@ -938,7 +881,7 @@ const allTransactions = [...transactionsWithTreasuryBalance].sort((a, b) => {
           <div className="flex items-center justify-between border-b border-rose-100 pb-3">
             <div>
               <h2 className="text-base font-black text-gray-800">سحب نقدي من الخزنة</h2>
-              <p className="mt-1 text-xs text-gray-600">الرصيد المتاح: {currentBalance.toLocaleString()} ج.م</p>
+              <p className="mt-1 text-xs text-gray-600">الرصيد المتاح: {currentBalance === null ? 'غير متاح' : `${currentBalance.toLocaleString()} ج.م`}</p>
             </div>
             <button type="button" onClick={() => setCashWithdrawalFormOpen(false)} className="text-gray-500 hover:text-gray-800 text-sm font-bold">إلغاء</button>
           </div>

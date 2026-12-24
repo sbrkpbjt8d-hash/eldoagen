@@ -5,6 +5,7 @@ import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { moveToTrash } from '../../lib/moveToTrash';
 import { isSupplierSettlement } from '../../lib/supplier-transactions';
+import { calculateTreasuryBalance, fetchTreasuryBalanceSnapshot, invalidateTreasuryReportQueries, syncTreasuryBalance } from '../../lib/treasury-balance';
 
 export default function SuppliersPage() {
   const queryClient = useQueryClient();
@@ -48,17 +49,18 @@ export default function SuppliersPage() {
     retryDelay: 500,
   });
 
-  const { data: treasuryRecords = [] } = useQuery({
-    queryKey: ['treasury'],
-    queryFn: () => pb.collection('treasury').getFullList({ sort: '-updated,-created' }).catch(() => []),
-  });
-  const sortedTreasuryRecords = [...treasuryRecords].sort((a, b) => new Date(b.updated || b.created || 0) - new Date(a.updated || a.created || 0));
-  const treasury = sortedTreasuryRecords.find((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance')) || sortedTreasuryRecords[0] || null;
-
   const { data: banks = [] } = useQuery({
     queryKey: ['banks'],
     queryFn: () => pb.collection('banks').getFullList().catch(() => []),
   });
+
+  const treasuryBalanceQuery = useQuery({
+    queryKey: ['treasury-balance-snapshot'],
+    queryFn: () => fetchTreasuryBalanceSnapshot(pb),
+  });
+  const currentTreasuryBalance = !treasuryBalanceQuery.isError && treasuryBalanceQuery.data
+    ? calculateTreasuryBalance(treasuryBalanceQuery.data)
+    : null;
 
   // جلب كافة فواتير الشراء وحركات الموردين دفعة واحدة لتحسين الأداء وإظهار (آخر فاتورة شراء) و(آخر مرة سداد) في الجدول الرئيسي
   const { data: allTransactions = [] } = useQuery({
@@ -107,7 +109,7 @@ export default function SuppliersPage() {
       }
       return supplier;
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['suppliers'] });
       setForm({ name: '', phone: '', address: '', notes: '', balance: '' });
       setEditingId(null);
@@ -124,7 +126,7 @@ export default function SuppliersPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id) => archiveAndDeleteRecord('suppliers', id, undefined, { allowNonAdmin: true }),
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['suppliers'] });
       setDeleteId(null);
       showFeedback('تم حذف المورد بنجاح.');
@@ -137,6 +139,9 @@ export default function SuppliersPage() {
       const supplier = paymentModal.supplier;
       const amount = Number(paymentAmount);
       const currentDue = getSupplierDerivedBalance(supplier.id);
+      if (paymentDestination === 'treasury' && (treasuryBalanceQuery.isPending || treasuryBalanceQuery.isError || currentTreasuryBalance === null)) {
+        throw new Error('تعذر التحقق من رصيد الخزنة؛ لم يتم تسجيل السداد.');
+      }
       if (paymentDestination === 'banks' && !paymentBankId) {
         throw new Error('اختر البنك الذي سيتم السداد منه');
       }
@@ -155,12 +160,7 @@ export default function SuppliersPage() {
       });
 
       if (paymentDestination === 'treasury') {
-        const currentBalance = Number(treasury?.balance || 0);
-        if (treasury) {
-          await pb.collection('treasury').update(treasury.id, { balance: currentBalance - amount });
-        } else {
-          await pb.collection('treasury').create({ balance: -amount, opening_balance: 0 });
-        }
+        await syncTreasuryBalance(pb);
       } else {
         const bank = banks.find((item) => item.id === paymentBankId);
         if (!bank) throw new Error('البنك المختار غير موجود');
@@ -169,12 +169,13 @@ export default function SuppliersPage() {
         });
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['suppliers'] });
       queryClient.invalidateQueries({ queryKey: ['supplier_transactions'] });
       queryClient.invalidateQueries({ queryKey: ['all_supplier_transactions'] });
       queryClient.invalidateQueries({ queryKey: ['treasury'] });
       queryClient.invalidateQueries({ queryKey: ['banks'] });
+      await invalidateTreasuryReportQueries(queryClient);
       setPaymentModal({ open: false, supplier: null });
       setPaymentAmount('');
       setPaymentNotes('');
@@ -255,21 +256,8 @@ export default function SuppliersPage() {
       throw new Error('مبلغ السداد غير صحيح.');
     }
 
-    // 1. استرجاع المبلغ للخزينة أو البنك أولاً
-    if (!isSettlement && destination === 'treasury') {
-      const treasuryRecords = await pb.collection('treasury').getFullList().catch(() => []);
-      const treasuryRecord = treasuryRecords[0] || null;
-      if (treasuryRecord) {
-        await pb.collection('treasury').update(treasuryRecord.id, {
-          balance: Number(treasuryRecord.balance || 0) + amount,
-        });
-      } else {
-        await pb.collection('treasury').create({
-          balance: amount,
-          opening_balance: 0,
-        });
-      }
-    } else if (!isSettlement && destination === 'banks' && bankId) {
+    // 1. استرجاع المبلغ للبنك أولاً
+    if (!isSettlement && destination === 'banks' && bankId) {
       const bank = await pb.collection('banks').getOne(bankId).catch(() => null);
       if (bank) {
         await pb.collection('banks').update(bank.id, {
@@ -280,6 +268,7 @@ export default function SuppliersPage() {
 
     // 2. حذف معاملة السداد نهائياً من الجدول
     await archiveAndDeleteRecord('supplier_transactions', transactionId, isSettlement ? 'تسوية مورد' : 'سداد مورد', { allowNonAdmin: true });
+    if (!isSettlement && destination === 'treasury') await syncTreasuryBalance(pb);
 
     // 3. عمل Invalidate للـ Queries عشان الـ State تتحدث والـ UI يحسب الأرصدة الجديدة تلقائياً
     await Promise.all([
@@ -289,6 +278,7 @@ export default function SuppliersPage() {
       queryClient.invalidateQueries({ queryKey: ['treasury'] }),
       queryClient.invalidateQueries({ queryKey: ['banks'] }),
     ]);
+    await invalidateTreasuryReportQueries(queryClient);
 
     return transaction;
   },
@@ -557,7 +547,9 @@ const getSupplierDerivedBalance = (supplierId) => {
             <p className="text-xs text-gray-500">الرصيد المستحق: <b className="text-red-600">{Number(getSupplierDerivedBalance(paymentModal.supplier?.id || '') || 0).toLocaleString()} ج.م</b></p>
             <input type="number" min="0.01" step="0.01" placeholder="مبلغ السداد" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)} className="w-full border p-3 rounded-xl text-xs" />
             <select value={paymentDestination} onChange={(e) => { setPaymentDestination(e.target.value); setPaymentBankId(''); }} className="w-full border p-3 rounded-xl text-xs">
-              <option value="treasury">الخزنة الرئيسية (الرصيد: {Number(treasury?.balance || 0).toLocaleString()} ج.م)</option>
+              <option value="treasury" disabled={treasuryBalanceQuery.isPending || treasuryBalanceQuery.isError}>
+                الخزنة الرئيسية (الرصيد: {currentTreasuryBalance === null ? 'غير متاح' : `${currentTreasuryBalance.toLocaleString()} ج.م`})
+              </option>
               <option value="banks">البنوك</option>
             </select>
             {paymentDestination === 'banks' && <select value={paymentBankId} onChange={(e) => setPaymentBankId(e.target.value)} className="w-full border p-3 rounded-xl text-xs"><option value="">اختر البنك</option>{banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.name} (الرصيد: {Number(bank.balance || 0).toLocaleString()} ج.م)</option>)}</select>}

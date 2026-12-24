@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { invalidateTreasuryReportQueries, syncTreasuryBalance } from '../../lib/treasury-balance';
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 
@@ -24,32 +25,19 @@ export default function OtherAccountsPage() {
   const currentUser = pb.authStore.model;
   const actorName = currentUser?.name || currentUser?.email || 'مستخدم النظام';
 
-  const { data: treasuryRecords = [] } = useQuery({
-    queryKey: ['other_accounts_treasury'],
-    queryFn: () => pb.collection('treasury').getFullList({ sort: '-updated,-created' }).catch(() => []),
-  });
-  const sortedTreasuryRecords = [...treasuryRecords].sort((a, b) => new Date(b.updated || b.created || 0) - new Date(a.updated || a.created || 0));
-  const treasury = sortedTreasuryRecords.find((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance')) || sortedTreasuryRecords[0] || null;
   const { data: banks = [] } = useQuery({
     queryKey: ['other_accounts_banks'],
-    queryFn: () => pb.collection('banks').getFullList({ sort: 'name' }).catch(() => []),
+    queryFn: () => pb.collection('banks').getFullList({ sort: 'name' }),
   });
   const { data: advances = [] } = useQuery({
     queryKey: ['other_accounts_advances'],
-    queryFn: () => pb.collection('advances').getFullList({ sort: '-created' }).catch(() => []),
+    queryFn: () => pb.collection('advances').getFullList({ sort: '-created' }),
   });
 
   const otherAdvances = advances.filter(item => item.advance_type === 'other' && Number(item.remaining_amount ?? item.amount ?? 0) > 0);
 
   const updateBalance = async (sourceType, bankId, delta) => {
-    if (sourceType === 'treasury') {
-      if (treasury) {
-        await pb.collection('treasury').update(treasury.id, { balance: roundMoney(Number(treasury.balance || 0) + delta) });
-      } else {
-        await pb.collection('treasury').create({ opening_balance: 0, balance: roundMoney(delta) });
-      }
-      return;
-    }
+    if (sourceType === 'treasury') return;
 
     const bank = banks.find(item => item.id === bankId);
     if (!bank) throw new Error('البنك المختار غير موجود.');
@@ -93,12 +81,14 @@ export default function OtherAccountsPage() {
         actor_name: actorName,
         advance_id: advance.id,
       });
+      if (sourceType === 'treasury') await syncTreasuryBalance(pb);
       return advance;
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['other_accounts_advances'] });
       queryClient.invalidateQueries({ queryKey: ['other_accounts_treasury'] });
       queryClient.invalidateQueries({ queryKey: ['other_accounts_banks'] });
+      await invalidateTreasuryReportQueries(queryClient);
       setRecipientName('');
       setAmount('');
       setNotes('');
@@ -137,14 +127,16 @@ export default function OtherAccountsPage() {
         actor_name: actorName,
         advance_id: advance.id,
       });
+      if (sourceType === 'treasury') await syncTreasuryBalance(pb);
       if (nextRemaining === 0) {
         await archiveAndDeleteRecord('advances', advance.id, advance.recipient_name || 'عهدة', { allowNonAdmin: true });
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['other_accounts_advances'] });
       queryClient.invalidateQueries({ queryKey: ['other_accounts_treasury'] });
       queryClient.invalidateQueries({ queryKey: ['other_accounts_banks'] });
+      await invalidateTreasuryReportQueries(queryClient);
       setReturnAmounts({});
       setReturnSources({});
       setMessage({ text: 'تم رد المبلغ وتحديث رصيد المصدر وتسجيل الحركة.', type: 'success' });

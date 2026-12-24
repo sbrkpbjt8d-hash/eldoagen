@@ -3,12 +3,11 @@ import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
+import { invalidateTreasuryReportQueries, syncTreasuryBalance } from '../../lib/treasury-balance';
+import { calculateClientLedgerBalance, isCreditInvoice } from '../../lib/client-ledger';
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const EGYPT_TIME_ZONE = 'Africa/Cairo';
-const isCreditInvoice = (invoice) => ['credit', 'آجل', 'اجل'].includes(
-  String(invoice?.payment_type || invoice?.payment_method || invoice?.type || '').trim().toLowerCase(),
-);
 
 export default function ClientsPage() {
   const queryClient = useQueryClient();
@@ -68,16 +67,6 @@ export default function ClientsPage() {
     },
   });
 
-  // 2. جلب الخزنة للربط معها
-  const { data: treasuryRecords = [] } = useQuery({
-    queryKey: ['treasury'],
-    queryFn: async () => {
-      return await pb.collection('treasury').getFullList({ sort: '-updated,-created' }).catch(() => []);
-    },
-  });
-  const sortedTreasuryRecords = [...treasuryRecords].sort((a, b) => new Date(b.updated || b.created || 0) - new Date(a.updated || a.created || 0));
-  const treasury = sortedTreasuryRecords.find((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance')) || sortedTreasuryRecords[0] || null;
-
   const { data: banks = [] } = useQuery({
     queryKey: ['banks'],
     queryFn: async () => {
@@ -113,40 +102,7 @@ export default function ClientsPage() {
   });
 
   const getClientLedgerBalance = (client) => {
-    if (!client) return 0;
-
-    const clientMovements = allTransactions
-      .filter((transaction) => String(transaction.client_id || '') === String(client.id))
-      .map((transaction) => ({
-        type: transaction.type === 'opening_balance' ? 'opening_balance' : transaction.type === 'settlement' ? 'settlement' : 'payment',
-        amount: Number(transaction.amount || 0),
-        notes: transaction.notes || '-',
-        date: transaction.created || transaction.date,
-      }));
-    const invoiceMovements = allInvoices
-      .filter((invoice) => (
-        (String(invoice.customer_id || '') === String(client.id) || invoice.customer_name === client.name) &&
-        isCreditInvoice(invoice)
-      ))
-      .map((invoice) => ({
-        type: 'invoice',
-        amount: Number(invoice.total_amount || 0),
-        notes: 'فاتورة مبيعات',
-        date: invoice.created,
-      }));
-
-    return [...clientMovements, ...invoiceMovements]
-      .sort((first, second) => new Date(first.date || 0) - new Date(second.date || 0))
-      .reduce((balance, movement) => {
-        const amountChange = movement.type === 'payment'
-          ? -movement.amount
-          : movement.type === 'settlement' && (
-            movement.notes.includes('خصم/تخفيض') || movement.notes.includes('[[expense_id:')
-          )
-            ? -movement.amount
-            : movement.amount;
-        return balance + amountChange;
-      }, 0);
+    return calculateClientLedgerBalance(client, allTransactions, allInvoices);
   };
 
   // 3. جلب حركات كشف الحساب للعميل المحدد (التحصيل، التسويات، والأرصدة الافتتاحية)
@@ -304,14 +260,7 @@ const combinedStatement = [...statementWithBalance].reverse();
       });
 
       if (destination === 'treasury') {
-        const currentTreasuryBalance = treasury ? Number(treasury.balance || 0) : 0;
-        const newTreasuryBalance = currentTreasuryBalance + numericAmount;
-
-        if (treasury) {
-          await pb.collection('treasury').update(treasury.id, { balance: roundMoney(newTreasuryBalance) });
-        } else {
-          await pb.collection('treasury').create({ balance: roundMoney(newTreasuryBalance), opening_balance: 0 });
-        }
+        await syncTreasuryBalance(pb);
       } else {
         await pb.collection('banks').update(bank.id, {
           balance: roundMoney(Number(bank.balance || 0) + numericAmount),
@@ -324,6 +273,7 @@ const combinedStatement = [...statementWithBalance].reverse();
       await queryClient.invalidateQueries({ queryKey: ['client_transactions'] });
       await queryClient.invalidateQueries({ queryKey: ['all_client_transactions_summary'] });
       await queryClient.invalidateQueries({ queryKey: ['banks'] });
+      await invalidateTreasuryReportQueries(queryClient);
       showFeedback('💵 تم تسجيل التحصيل وتحديث الحسابات بنجاح!', 'success');
       setPaymentModal({ isOpen: false, client: null });
       setPayAmount('');
@@ -388,20 +338,7 @@ const combinedStatement = [...statementWithBalance].reverse();
         throw new Error('قيمة التحصيل غير صحيحة.');
       }
 
-      if (destination === 'treasury') {
-        const treasuryRecords = await pb.collection('treasury').getFullList().catch(() => []);
-        const treasuryRecord = treasuryRecords[0] || null;
-        if (treasuryRecord) {
-          await pb.collection('treasury').update(treasuryRecord.id, {
-            balance: Number(treasuryRecord.balance || 0) - amount,
-          });
-        } else {
-          await pb.collection('treasury').create({
-            balance: -amount,
-            opening_balance: 0,
-          });
-        }
-      } else if (destination === 'banks' && bankId) {
+      if (destination === 'banks' && bankId) {
         const bank = await pb.collection('banks').getOne(bankId).catch(() => null);
         if (bank) {
           await pb.collection('banks').update(bank.id, {
@@ -417,6 +354,7 @@ const combinedStatement = [...statementWithBalance].reverse();
       }
 
       await archiveAndDeleteRecord('client_transactions', transactionId, 'تحصيل عميل', { allowNonAdmin: true });
+      if (destination === 'treasury') await syncTreasuryBalance(pb);
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] }),
@@ -425,6 +363,7 @@ const combinedStatement = [...statementWithBalance].reverse();
         queryClient.invalidateQueries({ queryKey: ['treasury'] }),
         queryClient.invalidateQueries({ queryKey: ['banks'] }),
       ]);
+      await invalidateTreasuryReportQueries(queryClient);
 
       return transaction;
     },

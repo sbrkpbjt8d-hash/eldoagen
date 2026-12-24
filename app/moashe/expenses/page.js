@@ -3,7 +3,7 @@ import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
-import { isSupplierSettlement } from '../../lib/supplier-transactions';
+import { calculateTreasuryBalance, invalidateTreasuryReportQueries, syncTreasuryBalance } from '../../lib/treasury-balance';
 
 const EGYPT_TIME_ZONE = 'Africa/Cairo';
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
@@ -107,21 +107,15 @@ export default function ExpensesPage() {
   };
 
   // 1. جلب الخزنة
-  const { data: treasuryRecords = [] } = useQuery({
+  const { data: treasuryRecords = [], isPending: treasuryRecordsPending, isError: treasuryRecordsError } = useQuery({
     queryKey: ['treasury'],
-    queryFn: async () => {
-      return await pb.collection('treasury').getFullList({ sort: '-updated,-created' }).catch(() => []);
-    },
+    queryFn: () => pb.collection('treasury').getFullList(),
   });
-  const sortedTreasuryRecords = [...treasuryRecords].sort((a, b) => new Date(b.updated || b.created || 0) - new Date(a.updated || a.created || 0));
-  const treasury = sortedTreasuryRecords.find((record) => Object.prototype.hasOwnProperty.call(record, 'opening_balance')) || sortedTreasuryRecords[0] || null;
 
   // 2. جلب قائمة البنوك
-  const { data: banks = [] } = useQuery({
+  const { data: banks = [], isError: banksError } = useQuery({
     queryKey: ['banks'],
-    queryFn: async () => {
-      return await pb.collection('banks').getFullList().catch(() => []);
-    },
+    queryFn: () => pb.collection('banks').getFullList(),
   });
 
   const { data: clients = [], isError: clientsError } = useQuery({
@@ -130,15 +124,13 @@ export default function ExpensesPage() {
   });
 
   // 3. جلب أنواع المصروفات الفرعية
-  const { data: categories = [] } = useQuery({
+  const { data: categories = [], isError: categoriesError } = useQuery({
     queryKey: ['expense_categories'],
-    queryFn: async () => {
-      return await pb.collection('expense_categories').getFullList({ sort: '-created' }).catch(() => []);
-    },
+    queryFn: () => pb.collection('expense_categories').getFullList({ sort: '-created' }),
   });
 
   // 4. جلب سجل المصروفات
-  const { data: expenses = [], error: expensesError, isError: expensesLoadError } = useQuery({
+  const { data: expenses = [], error: expensesError, isPending: expensesPending, isError: expensesLoadError } = useQuery({
     queryKey: ['expenses'],
     queryFn: async () => pb.collection('expenses').getFullList({
       sort: '-created',
@@ -146,29 +138,24 @@ export default function ExpensesPage() {
     }),
   });
 
-  const { data: clientTransactions = [] } = useQuery({
+  const { data: clientTransactions = [], isPending: clientTransactionsPending, isError: clientTransactionsError } = useQuery({
     queryKey: ['client_transactions_expenses_balance'],
-    queryFn: async () => pb.collection('client_transactions').getFullList().catch(() => []),
+    queryFn: () => pb.collection('client_transactions').getFullList(),
   });
 
-  const { data: supplierTransactions = [] } = useQuery({
+  const { data: supplierTransactions = [], isPending: supplierTransactionsPending, isError: supplierTransactionsError } = useQuery({
     queryKey: ['supplier_transactions_expenses_balance'],
-    queryFn: async () => pb.collection('supplier_transactions').getFullList().catch(() => []),
+    queryFn: () => pb.collection('supplier_transactions').getFullList(),
   });
 
-  const { data: salesInvoices = [] } = useQuery({
+  const { data: salesInvoices = [], isPending: salesInvoicesPending, isError: salesInvoicesError } = useQuery({
     queryKey: ['sales_invoices_expenses_balance'],
-    queryFn: async () => pb.collection('sales_invoices').getFullList().catch(() => []),
+    queryFn: () => pb.collection('sales_invoices').getFullList(),
   });
 
-  const { data: employeeAdvances = [] } = useQuery({
-    queryKey: ['advances_expenses_balance'],
-    queryFn: async () => pb.collection('advances').getFullList().catch(() => []),
-  });
-
-  const { data: treasuryTransactions = [] } = useQuery({
+  const { data: treasuryTransactions = [], isPending: treasuryTransactionsPending, isError: treasuryTransactionsError } = useQuery({
     queryKey: ['treasury_transactions_expenses_balance'],
-    queryFn: async () => pb.collection('treasury_transactions').getFullList().catch(() => []),
+    queryFn: () => pb.collection('treasury_transactions').getFullList(),
   });
 
   // Mutation إضافة نوع مصروف فرعي
@@ -216,6 +203,9 @@ export default function ExpensesPage() {
 
       const isTreasury = paymentSource === 'treasury';
       const isClientPayment = paymentSource === 'client';
+      if (isTreasury && (treasuryDataPending || treasuryDataError)) {
+        throw new Error('تعذر التحقق من رصيد الخزنة؛ لم يتم تسجيل المصروف.');
+      }
       const selectedClient = isClientPayment
         ? await pb.collection('clientsmoashe').getOne(selectedClientId)
         : null;
@@ -274,14 +264,7 @@ export default function ExpensesPage() {
           throw error;
         }
       } else if (isTreasury) {
-        if (treasury) {
-          const currentBalance = Number(treasury.balance || 0);
-          const newBalance = currentBalance - expenseAmount;
-          await pb.collection('treasury').update(treasury.id, { balance: roundMoney(newBalance) });
-        } else {
-          // إذا لم يكن سجل الخزنة موجوداً، ننشئه بالرصيد بالسالب
-          await pb.collection('treasury').create({ balance: roundMoney(-expenseAmount), opening_balance: 0 });
-        }
+        await syncTreasuryBalance(pb);
       } else {
         const targetBank = banks.find(b => b.id === paymentSource);
         if (targetBank) {
@@ -295,13 +278,14 @@ export default function ExpensesPage() {
 
       return newExpense;
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['expenses'] });
       queryClient.invalidateQueries({ queryKey: ['treasury'] });
       queryClient.invalidateQueries({ queryKey: ['banks'] });
       queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] });
       queryClient.invalidateQueries({ queryKey: ['client_transactions'] });
       queryClient.invalidateQueries({ queryKey: ['client_transactions_expenses_balance'] });
+      await invalidateTreasuryReportQueries(queryClient);
       showToast('🚀 تم تسجيل المصروف وتحديث حساب مصدر الدفع بنجاح!');
       setAmount('');
       setNotes('');
@@ -366,23 +350,17 @@ export default function ExpensesPage() {
           await pb.collection('banks').update(targetBank.id, { balance: roundMoney(restoredBalance) });
         }
       } else {
-        // إذا لم يكن بنك إذن فهو خزنة رئيسية
-        if (treasury) {
-          const currentBalance = Number(treasury.balance || 0);
-          const restoredBalance = currentBalance + expenseAmount;
-          await pb.collection('treasury').update(treasury.id, { balance: roundMoney(restoredBalance) });
-        } else {
-          await pb.collection('treasury').create({ balance: roundMoney(expenseAmount), opening_balance: 0 });
-        }
+        await syncTreasuryBalance(pb);
       }
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       queryClient.invalidateQueries({ queryKey: ['expenses'] });
       queryClient.invalidateQueries({ queryKey: ['treasury'] });
       queryClient.invalidateQueries({ queryKey: ['banks'] });
       queryClient.invalidateQueries({ queryKey: ['clientsmoashe'] });
       queryClient.invalidateQueries({ queryKey: ['client_transactions'] });
       queryClient.invalidateQueries({ queryKey: ['client_transactions_expenses_balance'] });
+      await invalidateTreasuryReportQueries(queryClient);
       showToast('🗑️ تم حذف المصروف وإلغاء أثره على مصدره بنجاح!');
       setDeleteConfirmModal({ show: false, type: '', data: null });
     },
@@ -446,90 +424,29 @@ export default function ExpensesPage() {
     String(transaction.notes || '').includes(`[[expense_id:${expenseId}]]`)
   );
 
-  const cashExpensesTotal = expenses.reduce((sum, expense) => {
-    if (expense.payment_source === 'client') return sum;
-    const bankId = String(expense.bank_id || '').trim().toLowerCase();
-    const bankName = String(expense.bank || '').trim().toLowerCase();
-    const notesValue = String(expense.notes || '').toLowerCase();
-    const isBankExpense = (bankId && bankId !== 'treasury' && bankId !== 'الخزنة') || (bankName && !bankName.includes('خزن')) || notesValue.includes('بنك') || notesValue.includes('visa');
-    return isBankExpense ? sum : sum + Number(expense.amount || 0);
-  }, 0);
-
-  const cashClientPayments = clientTransactions
-    .filter(transaction => ['treasury', 'خزنة', 'كاش', ''].includes(String(transaction.destination || '')) && !String(transaction.type || '').toLowerCase().includes('open'))
-    .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
-
-  const cashSupplierPayments = supplierTransactions
-    .filter(transaction => ['treasury', 'خزنة', 'كاش', ''].includes(String(transaction.destination || '')) && !String(transaction.type || '').toLowerCase().includes('open') && !isSupplierSettlement(transaction))
-    .reduce((sum, transaction) => sum - Number(transaction.amount || 0), 0);
-
-  const cashSales = salesInvoices.reduce((sum, invoice) => {
-    const paymentType = String(invoice.payment_type || invoice.payment_method || invoice.type || '').toLowerCase();
-    const isCash = paymentType.includes('cash') || paymentType.includes('كاش') || paymentType.includes('نقدي') || paymentType === '';
-    return isCash ? sum + Number(invoice.total_amount || invoice.amount || 0) : sum;
-  }, 0);
-
-  const employeeAdvanceRecords = employeeAdvances.filter((advance) => {
-    const hasEmployee = Boolean(advance.employee_id);
-    const isOtherAdvance = String(advance.advance_type || '').toLowerCase() === 'other';
-    return hasEmployee && !isOtherAdvance;
-  });
-
-  const cashAdvances = employeeAdvanceRecords.reduce((sum, advance) => sum - Number(advance.amount || 0), 0);
-  const treasuryMovementTotal = treasuryTransactions.reduce((sum, transaction) => {
-    const movementType = String(transaction.movement_type || '').toLowerCase();
-    const sourceType = String(transaction.source_type || 'treasury');
-    if (movementType === 'salary' || (sourceType === 'treasury' && movementType === 'other_advance')) return sum - Number(transaction.amount || 0);
-    if (sourceType === 'treasury' && movementType === 'other_advance_return') return sum + Number(transaction.amount || 0);
-    if (sourceType === 'treasury' && movementType === 'bank_deposit') return sum - Number(transaction.amount || 0);
-    if (sourceType === 'treasury' && movementType === 'cash_deposit') return sum + Number(transaction.amount || 0);
-    return sum;
-  }, 0);
-
-  // إذا كانت بيانات treasury فارغة أو قديمة، نستخدم الرصيد المحسوب من المعاملات مباشرة.
-  // هذا يمنع ظهور أرقام عالقة من البيانات القديمة عند إعادة تهيئة المشروع.
-  const treasuryFallbackBalance = Number(treasury?.balance ?? treasury?.opening_balance ?? 0);
-  const cashInflowFromTransactions = clientTransactions
-    .filter(tx => ['treasury', 'خزنة', 'كاش', ''].includes(String(tx.destination || '')) && !String(tx.type || '').toLowerCase().includes('open'))
-    .reduce((sum, tx) => sum + Number(tx.amount || 0), 0)
-    + salesInvoices.reduce((sum, invoice) => {
-      const paymentType = String(invoice.payment_type || invoice.payment_method || invoice.type || '').toLowerCase();
-      const isCash = paymentType.includes('cash') || paymentType.includes('كاش') || paymentType.includes('نقدي') || paymentType === '';
-      return isCash ? sum + Number(invoice.total_amount || invoice.amount || 0) : sum;
-    }, 0)
-    + treasuryTransactions
-      .filter(transaction => String(transaction.movement_type || '').toLowerCase() === 'cash_deposit' && String(transaction.source_type || '') === 'treasury')
-      .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0)
-    + treasuryTransactions
-      .filter(transaction => String(transaction.movement_type || '').toLowerCase() === 'bank_transfer' && String(transaction.title || '').includes('إلى الخزنة'))
-      .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0);
-  const cashOutflowFromTransactions = expenses.reduce((sum, expense) => {
-      if (expense.payment_source === 'client') return sum;
-      const bankId = String(expense.bank_id || '').trim().toLowerCase();
-      const bankName = String(expense.bank || '').trim().toLowerCase();
-      const notesValue = String(expense.notes || '').toLowerCase();
-      const isBankExpense = (bankId && bankId !== 'treasury' && bankId !== 'الخزنة') || (bankName && !bankName.includes('خزن')) || notesValue.includes('بنك') || notesValue.includes('visa');
-      return isBankExpense ? sum : sum + Number(expense.amount || 0);
-    }, 0)
-    + supplierTransactions
-      .filter(transaction => ['treasury', 'خزنة', 'كاش', ''].includes(String(transaction.destination || '')) && !String(transaction.type || '').toLowerCase().includes('open') && !isSupplierSettlement(transaction))
-      .reduce((sum, transaction) => sum + Number(transaction.amount || 0), 0)
-    + employeeAdvances.filter((advance) => {
-      const hasEmployee = Boolean(advance.employee_id);
-      const isOtherAdvance = String(advance.advance_type || '').toLowerCase() === 'other';
-      return hasEmployee && !isOtherAdvance;
-    }).reduce((sum, advance) => sum + Number(advance.amount || 0), 0)
-    + treasuryTransactions.reduce((sum, transaction) => {
-      const movementType = String(transaction.movement_type || '').toLowerCase();
-      const sourceType = String(transaction.source_type || 'treasury');
-      if (movementType === 'salary' || (sourceType === 'treasury' && movementType === 'other_advance')) return sum + Number(transaction.amount || 0);
-      if (sourceType === 'treasury' && movementType === 'bank_deposit') return sum + Number(transaction.amount || 0);
-      return sum;
-    }, 0);
-  const fallbackCalculatedBalance = Number(treasury?.opening_balance ?? 0) + cashInflowFromTransactions - cashOutflowFromTransactions;
-  const currentTreasuryBalance = (treasury?.id || treasury?.balance !== undefined || treasury?.opening_balance !== undefined)
-    ? treasuryFallbackBalance
-    : fallbackCalculatedBalance;
+  const treasuryDataPending = treasuryRecordsPending
+    || expensesPending
+    || clientTransactionsPending
+    || supplierTransactionsPending
+    || salesInvoicesPending
+    || treasuryTransactionsPending;
+  const treasuryDataError = treasuryRecordsError
+    || expensesLoadError
+    || clientTransactionsError
+    || supplierTransactionsError
+    || salesInvoicesError
+    || treasuryTransactionsError;
+  const hasExpensePageDataError = treasuryDataError || clientsError || banksError || categoriesError;
+  const currentTreasuryBalance = treasuryDataPending || treasuryDataError
+    ? null
+    : calculateTreasuryBalance({
+      treasuryRecords,
+      expenses,
+      clientTransactions,
+      supplierTransactions,
+      salesInvoices,
+      treasuryTransactions,
+    });
   const totalBanksBalance = banks.reduce((sum, b) => sum + Number(b.balance || 0), 0);
 
   return (
@@ -541,6 +458,11 @@ export default function ExpensesPage() {
           toast.type === 'error' ? 'bg-red-600' : 'bg-emerald-600'
         }`}>
           <span>{toast.message}</span>
+        </div>
+      )}
+      {hasExpensePageDataError && (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-800">
+          تعذر تحميل بعض البيانات المالية من PocketBase؛ رصيد الخزنة غير متاح حتى تكتمل البيانات.
         </div>
       )}
 
@@ -750,7 +672,9 @@ export default function ExpensesPage() {
                 }}
                 className="w-full bg-gray-50 border border-gray-200 rounded-2xl p-3 text-xs font-bold text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
               >
-                <option value="treasury">🏛️ الخزنة الرئيسية (الرصيد: {currentTreasuryBalance.toLocaleString()} ج.م)</option>
+                <option value="treasury" disabled={treasuryDataPending || treasuryDataError}>
+                  🏛️ الخزنة الرئيسية (الرصيد: {currentTreasuryBalance === null ? 'غير متاح' : `${currentTreasuryBalance.toLocaleString()} ج.م`})
+                </option>
                 <option value="client">👤 العملاء (على حساب عميل)</option>
                 {banks.map((bank) => (
                   <option key={bank.id} value={bank.id}>
@@ -819,7 +743,7 @@ export default function ExpensesPage() {
 
             <button
               type="submit"
-              disabled={addExpenseMutation.isPending}
+              disabled={addExpenseMutation.isPending || (paymentSource === 'treasury' && (treasuryDataPending || treasuryDataError))}
               className="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-2xl font-black text-xs transition shadow-lg shadow-blue-600/20"
             >
               {addExpenseMutation.isPending ? 'جاري الحفظ وتحديث الحساب...' : paymentSource === 'client' ? 'حفظ المصروف على حساب العميل' : 'حفظ المصروف وخصمه من المصدر'}

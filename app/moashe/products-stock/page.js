@@ -5,6 +5,7 @@ import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { moveManyToTrash } from '../../lib/moveToTrash';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
+import { buildProductStockValuation } from '../../lib/product-stock-valuation';
 import toast, { Toaster } from 'react-hot-toast';
 
 const getConsistentBagWeightKg = (productRecipes) => {
@@ -130,53 +131,21 @@ export default function ProductionStockPage() {
   });
 
   // تجهيز وتنظيف البيانات المأخوذة من جدول الـ Stock (مع دعم حقول التكلفة)
-  const normalizeProductName = (value) => String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
-
-  const getLedgerStockForProduct = (productName, productId) => {
-    const targetName = normalizeProductName(productName);
-    const ledgerStock = stockTransactions
-      .filter((transaction) => {
-        const nameMatches = normalizeProductName(transaction.product_name) === targetName;
-        const idMatches = String(transaction.product_stock_id || '').trim() === String(productId || '').trim();
-        const sourceMatches = String(transaction.source_id || '').trim() === String(productId || '').trim();
-        const legacyMatch = !transaction.product_stock_id && nameMatches;
-        return nameMatches || idMatches || sourceMatches || legacyMatch;
-      })
-      .reduce((sum, transaction) => addQuantities(sum, transaction.quantity), 0);
-
-    return Number.isFinite(ledgerStock) ? ledgerStock : 0;
-  };
-
-  const inventoryList = productsStock.map(item => {
-    const productName = item.product_name || item.name || 'منتج بدون اسم';
-    const stockFromLedger = getLedgerStockForProduct(productName, item.id);
-    const stock = roundQuantity(stockFromLedger !== 0 || stockTransactions.some((transaction) => {
-      const sameName = normalizeProductName(transaction.product_name) === normalizeProductName(productName);
-      const sameId = String(transaction.product_stock_id || '').trim() === String(item.id || '').trim();
-      return sameName || sameId;
-    }) ? stockFromLedger : Number(item.stock ?? productionOrders
-      .filter(order => (order.product_name || order.name) === productName)
-      .reduce((sum, order) => addQuantities(sum, order.batch_quantity || order.quantity), 0)));
+  const inventoryList = buildProductStockValuation({
+    productsStock,
+    stockTransactions,
+    productionOrders,
+    recipes,
+    materials,
+  }).map((item) => {
+    const productName = item.product_name;
     const productRecipes = recipes.filter(recipe => (recipe.product_name || recipe.name) === productName);
     const bagWeightKg = getConsistentBagWeightKg(productRecipes);
-    const bagCountInfo = getBagCountInfo(stock, bagWeightKg);
-    const recipeUnitCost = productRecipes.reduce((sum, recipe) => {
-      const materialId = recipe.raw_material_id || recipe.material_id;
-      const material = materials.find(record => record.id === materialId);
-      const quantity = Number(recipe.quantity_needed || recipe.quantity || 0);
-      return sum + Number(material?.price || 0) * quantity;
-    }, 0) + Number(productRecipes[0]?.other_cost || 0);
-    const hasStoredTotalCost = item.total_cost !== undefined && item.total_cost !== null;
-    const totalCost = hasStoredTotalCost ? Number(item.total_cost) : recipeUnitCost * stock;
 
     return {
-      id: item.id,
-      product_name: productName,
-      stock,
+      ...item,
       bagWeightKg,
-      bagCountInfo,
-      unit_cost: stock > 0 ? totalCost / stock : recipeUnitCost,
-      total_cost: totalCost,
+      bagCountInfo: getBagCountInfo(item.stock, bagWeightKg),
     };
   });
 
