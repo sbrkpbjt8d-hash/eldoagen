@@ -72,6 +72,7 @@ export default function ProductsPage() {
   const [otherCost, setOtherCost] = useState('');
   const [selectedMaterials, setSelectedMaterials] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [sortProductsByProfit, setSortProductsByProfit] = useState(false);
   const [materialSearchTerm, setMaterialSearchTerm] = useState('');
   const [editMaterialSearchTerm, setEditMaterialSearchTerm] = useState('');
 
@@ -335,6 +336,27 @@ export default function ProductsPage() {
   const filteredProducts = uniqueProductNames.filter(prod => 
     normalizeProductName(prod).toLowerCase().includes(normalizeProductName(searchTerm).toLowerCase())
   );
+
+  const getProductProfit = (productName) => {
+    const productRecipes = allRecipes.filter((recipe) => (
+      normalizeProductName(recipe.product_name || recipe.name) === normalizeProductName(productName)
+    ));
+    const firstRow = productRecipes[0] || {};
+    const sellingPrice = Number(firstRow.selling_price || firstRow.sellingPrice || firstRow.price || 0);
+    const otherCost = Number(firstRow.other_cost || 0);
+    const materialCost = productRecipes.reduce((sum, recipe) => {
+      const materialId = recipe.raw_material_id || recipe.material_id;
+      const material = materials.find((materialRecord) => materialRecord.id === materialId);
+      const quantity = Number(recipe.quantity_needed || recipe.qtyNeeded || recipe.quantity || 0);
+      return sum + Number(material?.price || 0) * quantity;
+    }, 0);
+
+    return sellingPrice - materialCost - otherCost;
+  };
+
+  const productsToDisplay = sortProductsByProfit
+    ? [...filteredProducts].sort((first, second) => getProductProfit(second) - getProductProfit(first))
+    : filteredProducts;
 
   const availableMaterials = materials.filter(material =>
     !selectedMaterials.some(selected => selected.id === material.id) &&
@@ -645,14 +667,28 @@ export default function ProductsPage() {
               </span>
             </div>
             
-            <div className="w-full sm:w-64">
+            <div className="flex w-full sm:w-auto items-center gap-2">
               <input
                 type="text"
                 placeholder="🔍 ابحث عن اسم المنتج..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full border border-gray-300 px-3 py-1.5 rounded-xl text-xs text-black bg-white focus:ring-2 focus:ring-blue-600 outline-none"
+                className="w-full sm:w-64 border border-gray-300 px-3 py-1.5 rounded-xl text-xs text-black bg-white focus:ring-2 focus:ring-blue-600 outline-none"
               />
+              <button
+                type="button"
+                onClick={() => setSortProductsByProfit((current) => !current)}
+                aria-label="ترتيب المنتجات حسب أعلى ربحية"
+                aria-pressed={sortProductsByProfit}
+                title="ترتيب المنتجات حسب أعلى ربحية"
+                className={`shrink-0 rounded-xl border px-3 py-1.5 text-lg transition ${
+                  sortProductsByProfit
+                    ? 'border-emerald-500 bg-emerald-100 text-emerald-800'
+                    : 'border-gray-300 bg-white text-gray-600 hover:bg-emerald-50'
+                }`}
+              >
+                <span aria-hidden="true">📈</span>
+              </button>
             </div>
           </div>
 
@@ -662,7 +698,7 @@ export default function ProductsPage() {
                 {searchTerm ? 'لا توجد نتائج مطابقة للبحث.' : 'لا توجد منتجات مسجلة حتى الآن.'}
               </div>
             ) : (
-              filteredProducts.map((prodName, index) => {
+              productsToDisplay.map((prodName, index) => {
                 const prodRecipes = allRecipes.filter(r => normalizeProductName(r.product_name || r.name) === normalizeProductName(prodName));
                 const firstRow = prodRecipes[0] || {};
                 const sellingPriceVal = Number(firstRow.selling_price || firstRow.sellingPrice || firstRow.price || 0);

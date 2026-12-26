@@ -12,6 +12,8 @@ const EGYPT_TIME_ZONE = 'Africa/Cairo';
 export default function ClientsPage() {
   const queryClient = useQueryClient();
   const [searchTerm, setSearchTerm] = useState('');
+  const [selectedSalesAgentId, setSelectedSalesAgentId] = useState('');
+  const [sortClientsByDebt, setSortClientsByDebt] = useState(false);
 
   const [feedbackMessage, setFeedbackMessage] = useState({ text: '', type: '' });
   const [deleteModal, setDeleteModal] = useState({ isOpen: false, clientId: null });
@@ -520,11 +522,20 @@ const combinedStatement = [...statementWithBalance].reverse();
   };
 
   const filteredClients = clients
-    .filter(client =>
-      String(client.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
-      String(client.phone || '').includes(searchTerm)
-    )
+    .filter((client) => {
+      const matchesSearch = String(client.name || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+        String(client.phone || '').includes(searchTerm);
+      const matchesAgent = selectedSalesAgentId === '__unassigned__'
+        ? !client.sales_agent_id
+        : !selectedSalesAgentId || client.sales_agent_id === selectedSalesAgentId;
+      return matchesSearch && matchesAgent;
+    })
     .sort((first, second) => {
+      if (sortClientsByDebt) {
+        const debtDifference = getClientLedgerBalance(second) - getClientLedgerBalance(first);
+        return debtDifference || String(first.name || '').localeCompare(String(second.name || ''), 'ar');
+      }
+
       const firstInfo = getClientCollectionInfo(first);
       const secondInfo = getClientCollectionInfo(second);
       if (firstInfo.isOverdue !== secondInfo.isOverdue) return firstInfo.isOverdue ? -1 : 1;
@@ -860,9 +871,31 @@ const combinedStatement = [...statementWithBalance].reverse();
 
       {/* جدول العرض الرئيسي */}
       <div className="bg-white shadow-xl rounded-2xl border border-gray-100 overflow-hidden">
-        <div className="p-4 bg-gray-50 border-b flex justify-between items-center gap-4">
+        <div className="p-4 bg-gray-50 border-b flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
           <h2 className="text-lg font-bold text-gray-800">📋 قائمة العملاء والمديونيات</h2>
-          <input type="text" placeholder="🔍 بحث بالاسم أو الهاتف..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="border px-3 py-2 rounded-xl text-xs w-64 bg-white" />
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <select
+              value={selectedSalesAgentId}
+              onChange={(event) => setSelectedSalesAgentId(event.target.value)}
+              aria-label="تصفية العملاء حسب المندوب"
+              className="border px-3 py-2 rounded-xl text-xs bg-white"
+            >
+              <option value="">كل المندوبين</option>
+              <option value="__unassigned__">بدون مندوب</option>
+              {salesAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>{agent.name}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setSortClientsByDebt((current) => !current)}
+              aria-pressed={sortClientsByDebt}
+              className="border border-red-200 bg-red-50 text-red-700 px-3 py-2 rounded-xl text-xs font-bold hover:bg-red-100"
+            >
+              {sortClientsByDebt ? 'إلغاء ترتيب المديونية' : 'ترتيب العملاء بالأعلى مديونية'}
+            </button>
+            <input type="text" placeholder="🔍 بحث بالاسم أو الهاتف..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="border px-3 py-2 rounded-xl text-xs w-64 max-w-full bg-white" />
+          </div>
         </div>
 
         <div className="p-4 overflow-x-auto">
