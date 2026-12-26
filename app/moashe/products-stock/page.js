@@ -5,7 +5,10 @@ import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { moveManyToTrash } from '../../lib/moveToTrash';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
-import { buildProductStockValuation } from '../../lib/product-stock-valuation';
+import {
+  buildProductStockValuation,
+  getProductStockLedgerTransactions,
+} from '../../lib/product-stock-valuation';
 import toast, { Toaster } from 'react-hot-toast';
 
 const getConsistentBagWeightKg = (productRecipes) => {
@@ -244,18 +247,7 @@ export default function ProductionStockPage() {
   };
 
   const getProductLedgerRows = (product) => {
-    const normalizeName = (value) => String(value || '').replace(/\s+/g, '').trim().toLowerCase();
-    const productKey = normalizeName(product.product_name);
-
-    const relevantTransactions = stockTransactions.filter((transaction) => {
-      const transactionProductName = normalizeName(transaction.product_name || transaction.source_id || '');
-      const sameProductName = transactionProductName === productKey;
-      const sameStockId = transaction.product_stock_id === product.id;
-      const sameSourceId = String(transaction.source_id || '').trim() === String(product.id || '').trim();
-      const productionMatch = transaction.source_type === 'production_order' && normalizeName(transaction.source_id || '') === productKey;
-      const legacyMatch = !transaction.product_stock_id && new Date(transaction.created || 0) >= new Date(product.created || 0);
-      return sameProductName || sameStockId || sameSourceId || productionMatch || legacyMatch;
-    });
+    const relevantTransactions = getProductStockLedgerTransactions(product, stockTransactions);
 
     return relevantTransactions
       .map((transaction) => ({
