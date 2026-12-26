@@ -902,6 +902,7 @@ const combinedStatement = [...statementWithBalance].reverse();
           <table className="w-full text-right border-collapse">
             <thead>
               <tr className="border-b text-xs text-gray-500 bg-gray-50">
+                <th className="p-3">م</th>
                 <th className="p-3">اسم العميل</th>
                 <th className="p-3">المندوب</th>
                 {/* <th className="p-3">الهاتف</th> */}
@@ -915,7 +916,7 @@ const combinedStatement = [...statementWithBalance].reverse();
               </tr>
             </thead>
             <tbody className="divide-y text-sm">
-              {filteredClients.map((client) => {
+              {filteredClients.map((client, index) => {
                 const { lastPayment, lastInvoice, lastActivityDate, isOverdue } = getClientCollectionInfo(client);
 
                 const lastPaymentDate = lastPayment ? formatLastDate(lastPayment.created || lastPayment.date) : 'لا يوجد';
@@ -923,6 +924,7 @@ const combinedStatement = [...statementWithBalance].reverse();
 
                 return (
                   <tr key={client.id} className="hover:bg-gray-50/50 transition">
+                    <td className="p-3 text-center font-bold text-gray-500">{index + 1}</td>
                     <td className="p-3 font-black text-gray-900">
                       <div>{client.name}</div>
                       {isOverdue && (
