@@ -47,15 +47,15 @@ const getValidBagWeightKg = (value) => {
   return Number.isFinite(bagWeightKg) && bagWeightKg > 0 ? bagWeightKg : null;
 };
 
-const getHistoryQuantityDisplay = (quantityTons, bagWeightKg, recordedBagCount = null, showSign = false) => {
+const getHistoryQuantityDisplay = (quantityTons, bagWeightKg, recordedBagCount = null, showSign = false, bagOnly = false) => {
   const numericTons = Number(quantityTons);
   const safeTons = Number.isFinite(numericTons) ? numericTons : 0;
   const tonLabel = showSign
     ? `${safeTons < 0 ? '-' : '+'} ${formatQuantity(Math.abs(safeTons))} طن`
     : `${formatQuantity(safeTons)} طن`;
-  if (safeTons < 0 && !showSign) return { bagLabel: null, tonLabel };
+  if (safeTons < 0 && !showSign && !bagOnly) return { bagLabel: null, tonLabel };
 
-  const sign = showSign ? (safeTons < 0 ? '-' : '+') : '';
+  const sign = safeTons < 0 ? '-' : showSign ? '+' : '';
   const savedBagCount = getRecordedBagCount(recordedBagCount);
   if (savedBagCount !== null) {
     return { bagLabel: `${sign}${savedBagCount.toLocaleString()} شكاير`, tonLabel };
@@ -598,16 +598,16 @@ export default function ProductionStockPage() {
   const productsWithoutBagCount = filteredOrders.filter((item) => item.bagCountInfo.status !== 'valid').length;
   const historySummary = historyModal.product ? getProductHistorySummary(historyModal.product) : null;
   const historyOpeningDisplay = historySummary
-    ? getHistoryQuantityDisplay(historySummary.openingBalance, historyModal.product.bagWeightKg)
+    ? getHistoryQuantityDisplay(historySummary.openingBalance, historyModal.product.bagWeightKg, null, false, true)
     : null;
   const historyAdditionsDisplay = historySummary
-    ? getHistoryQuantityDisplay(historySummary.additions, historyModal.product.bagWeightKg)
+    ? getHistoryQuantityDisplay(historySummary.additions, historyModal.product.bagWeightKg, null, false, true)
     : null;
   const historyWithdrawalsDisplay = historySummary
-    ? getHistoryQuantityDisplay(historySummary.withdrawals, historyModal.product.bagWeightKg)
+    ? getHistoryQuantityDisplay(historySummary.withdrawals, historyModal.product.bagWeightKg, null, false, true)
     : null;
   const historyCurrentDisplay = historySummary
-    ? getHistoryQuantityDisplay(historySummary.currentBalance, historyModal.product.bagWeightKg)
+    ? getHistoryQuantityDisplay(historySummary.currentBalance, historyModal.product.bagWeightKg, null, false, true)
     : null;
   const adjustmentUsesBags = getValidBagWeightKg(adjustmentModal.product?.bagWeightKg) !== null;
   const adjustmentCurrentDisplay = adjustmentModal.product
@@ -1048,23 +1048,19 @@ export default function ProductionStockPage() {
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                 <p className="text-[10px] font-bold text-slate-700">رصيد أول المدة</p>
-                <p className="mt-1 text-base font-black text-slate-700">{historyOpeningDisplay.bagLabel || historyOpeningDisplay.tonLabel}</p>
-                {historyOpeningDisplay.bagLabel && <p className="text-[10px] text-slate-500">{historyOpeningDisplay.tonLabel}</p>}
+                <p className="mt-1 text-base font-black text-slate-700">{historyOpeningDisplay.bagLabel || 'عدد الشكاير غير محدد'}</p>
               </div>
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3">
                 <p className="text-[10px] font-bold text-emerald-700">إجمالي الإيداعات</p>
-                <p className="mt-1 text-base font-black text-emerald-700">{historyAdditionsDisplay.bagLabel || historyAdditionsDisplay.tonLabel}</p>
-                {historyAdditionsDisplay.bagLabel && <p className="text-[10px] text-emerald-700/70">{historyAdditionsDisplay.tonLabel}</p>}
+                <p className="mt-1 text-base font-black text-emerald-700">{historyAdditionsDisplay.bagLabel || 'عدد الشكاير غير محدد'}</p>
               </div>
               <div className="rounded-2xl border border-red-200 bg-red-50 p-3">
                 <p className="text-[10px] font-bold text-red-700">إجمالي المسحوبات</p>
-                <p className="mt-1 text-base font-black text-red-700">{historyWithdrawalsDisplay.bagLabel || historyWithdrawalsDisplay.tonLabel}</p>
-                {historyWithdrawalsDisplay.bagLabel && <p className="text-[10px] text-red-700/70">{historyWithdrawalsDisplay.tonLabel}</p>}
+                <p className="mt-1 text-base font-black text-red-700">{historyWithdrawalsDisplay.bagLabel || 'عدد الشكاير غير محدد'}</p>
               </div>
               <div className="rounded-2xl border border-blue-200 bg-blue-50 p-3">
                 <p className="text-[10px] font-bold text-blue-700">الرصيد الحالي</p>
-                <p className="mt-1 text-base font-black text-blue-700">{historyCurrentDisplay.bagLabel || historyCurrentDisplay.tonLabel}</p>
-                {historyCurrentDisplay.bagLabel && <p className="text-[10px] text-blue-700/70">{historyCurrentDisplay.tonLabel}</p>}
+                <p className="mt-1 text-base font-black text-blue-700">{historyCurrentDisplay.bagLabel || 'عدد الشكاير غير محدد'}</p>
               </div>
             </div>
 
@@ -1086,7 +1082,7 @@ export default function ProductionStockPage() {
                     <th className="p-3">نوع الحركة</th>
                     <th className="p-3">البيان</th>
                     <th className="p-3">العميل</th>
-                    <th className="p-3">الكمية (طن / شكاير)</th>
+                    <th className="p-3">الكمية (شكاير)</th>
                     <th className="p-3">رصيد المخزن بعد الحركة</th>
                     <th className="p-3">بواسطة</th>
                   </tr>
@@ -1094,8 +1090,8 @@ export default function ProductionStockPage() {
                 <tbody className="divide-y">
                   {getProductHistory(historyModal.product).length ? getProductHistory(historyModal.product).map(item => {
                     const displayWeight = item.bagWeightKg || historyModal.product.bagWeightKg;
-                    const movementDisplay = getHistoryQuantityDisplay(item.quantity, displayWeight, item.bagCount, true);
-                    const balanceDisplay = getHistoryQuantityDisplay(item.balance, displayWeight);
+                    const movementDisplay = getHistoryQuantityDisplay(item.quantity, displayWeight, item.bagCount, true, true);
+                    const balanceDisplay = getHistoryQuantityDisplay(item.balance, displayWeight, null, false, true);
                     return (
                       <tr key={item.id} className="hover:bg-gray-50">
                         <td className="p-3 text-gray-600">{formatMovementDate(item.date)}</td>
@@ -1103,20 +1099,10 @@ export default function ProductionStockPage() {
                         <td className="p-3 font-bold text-blue-700">{item.title}<div className="text-[10px] text-gray-500 mt-1">{item.notes}</div></td>
                         <td className="p-3 font-bold text-violet-700">{item.customerName || '—'}</td>
                         <td className={`p-3 font-black ${item.quantity >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-                          {movementDisplay.bagLabel ? (
-                            <>
-                              {movementDisplay.bagLabel}
-                              <span className="mt-1 block text-[10px] font-normal text-gray-500">{movementDisplay.tonLabel}</span>
-                            </>
-                          ) : movementDisplay.tonLabel}
+                          {movementDisplay.bagLabel || 'عدد الشكاير غير محدد'}
                         </td>
                         <td className="p-3 font-black text-indigo-700">
-                          {balanceDisplay.bagLabel ? (
-                            <>
-                              {balanceDisplay.bagLabel}
-                              <span className="mt-1 block text-[10px] font-normal text-gray-500">{balanceDisplay.tonLabel}</span>
-                            </>
-                          ) : balanceDisplay.tonLabel}
+                          {balanceDisplay.bagLabel || 'عدد الشكاير غير محدد'}
                         </td>
                         <td className="p-3 font-bold text-gray-700">
                           <div>{item.actor}</div>
