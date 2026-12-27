@@ -5,6 +5,34 @@ import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
 import toast, { Toaster } from 'react-hot-toast';
+import { getServerNowTimestamp } from '../../lib/date-time';
+
+const CAIRO_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Cairo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const CAIRO_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('ar-EG', {
+  timeZone: 'Africa/Cairo',
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+const getCairoDateKey = (value) => {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const parts = Object.fromEntries(
+    CAIRO_DATE_FORMATTER.formatToParts(date).map(({ type, value: partValue }) => [type, partValue]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
+const formatProductionOrderDateTime = (value) => {
+  if (!value) return 'غير متاح';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'غير متاح';
+  return CAIRO_DATE_TIME_FORMATTER.format(date);
+};
 
 const getRecipeBagWeightKg = (recipe) => {
   if (!recipe.length) return null;
@@ -162,7 +190,7 @@ export default function ProductionOrdersPage() {
         source_type: 'production_order',
         source_id: selectedProduct,
         product_stock_id: productStockId,
-        movement_at: new Date().toISOString(),
+        movement_at: await getServerNowTimestamp(),
         balance_after: finalProductStock,
       });
 
@@ -263,7 +291,7 @@ export default function ProductionOrdersPage() {
         source_type: 'production_order_delete',
         source_id: order.id,
         product_stock_id: matchingProductStocks[0]?.id || '',
-        movement_at: new Date().toISOString(),
+        movement_at: await getServerNowTimestamp(),
         balance_after: updatedStock,
       });
     },
@@ -395,7 +423,7 @@ export default function ProductionOrdersPage() {
 
   const filteredOrders = productionOrders.filter(item => {
     const nameMatches = item.product_name?.toLowerCase().includes(searchTerm.toLowerCase());
-    const createdDate = String(item.created || '').slice(0, 10);
+    const createdDate = getCairoDateKey(item.created);
     const matchesStart = !startDate || createdDate >= startDate;
     const matchesEnd = !endDate || createdDate <= endDate;
     return nameMatches && matchesStart && matchesEnd;
@@ -453,9 +481,9 @@ export default function ProductionOrdersPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+      <div className="space-y-8">
         
-        <div className="lg:col-span-5 bg-white p-6 shadow-xl rounded-2xl border border-gray-100 sticky top-6 space-y-6">
+        <div className="w-4/5 mx-auto bg-white p-6 shadow-xl rounded-2xl border border-gray-100 space-y-6">
           <h2 className="text-lg font-bold text-gray-800 border-b pb-2">⚙️ إصدار أمر تصنيع جديد</h2>
 
           <form onSubmit={handleExecuteProduction} className="space-y-4">
@@ -579,7 +607,7 @@ export default function ProductionOrdersPage() {
           </form>
         </div>
 
-        <div className="lg:col-span-7 bg-white shadow-xl rounded-2xl border border-gray-100 overflow-hidden flex flex-col">
+        <div className="w-4/5 mx-auto bg-white shadow-xl rounded-2xl border border-gray-100 overflow-hidden flex flex-col">
           <div className="p-4 bg-gray-50 border-b flex flex-col gap-3 md:flex-row md:justify-between md:items-center">
             <div className="flex items-center gap-4 flex-wrap">
               <h2 className="text-lg font-bold text-gray-800">📋 سجل أوامر التصنيع</h2>
@@ -638,6 +666,9 @@ export default function ProductionOrdersPage() {
                   <div>
                     <h3 className="text-base font-black text-gray-900">{order.product_name}</h3>
                     <span className="text-xs text-gray-500">الحالة: <strong className="text-emerald-600">{order.status || 'مكتمل'}</strong></span>
+                    <span className="block text-xs text-blue-700 mt-1">
+                      📅 تاريخ ووقت الأمر: {formatProductionOrderDateTime(order.created)}
+                    </span>
                     <span className="block text-[10px] text-gray-400 mt-1">بواسطة: {order.actor_name || 'غير معروف'}</span>
                   </div>
                   <div className="flex items-center gap-2">

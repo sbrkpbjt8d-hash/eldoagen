@@ -5,11 +5,34 @@ import { pb } from '../../lib/pocketbase';
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { moveManyToTrash } from '../../lib/moveToTrash';
 import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity';
+import { getServerNowTimestamp } from '../../lib/date-time';
 import {
   buildProductStockValuation,
   getProductStockLedgerTransactions,
 } from '../../lib/product-stock-valuation';
 import toast, { Toaster } from 'react-hot-toast';
+
+const EGYPT_DATE_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Cairo',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const getStockTransactionDate = (transaction) => (
+  transaction.movement_at || transaction.created || transaction.updated || ''
+);
+const getEgyptDateKey = (value) => {
+  if (!value) return '';
+  const dateValue = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) return dateValue;
+
+  const date = new Date(dateValue);
+  if (Number.isNaN(date.getTime())) return dateValue.slice(0, 10);
+  const parts = Object.fromEntries(
+    EGYPT_DATE_FORMATTER.formatToParts(date).map(({ type, value: partValue }) => [type, partValue]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day}`;
+};
 
 const getConsistentBagWeightKg = (productRecipes) => {
   if (!productRecipes.length) return null;
@@ -227,11 +250,11 @@ export default function ProductionStockPage() {
 
     const normalizeName = (value) => String(value || '').replace(/\s+/g, '').trim().toLowerCase();
     const productName = normalizeName(product.product_name);
-    const movementTimestamp = getMovementTimestamp(transaction.movement_at || transaction.created);
-    const movementDay = String(transaction.movement_at || transaction.created || '').slice(0, 10);
+    const movementTimestamp = getMovementTimestamp(getStockTransactionDate(transaction));
+    const movementDay = getEgyptDateKey(getStockTransactionDate(transaction));
     const movementQuantity = Math.abs(Number(transaction.quantity || 0));
     const matchingInvoices = salesInvoices.filter((invoice) => (
-      String(invoice.created || invoice.date || '').slice(0, 10) === movementDay &&
+      getEgyptDateKey(invoice.created || invoice.date) === movementDay &&
       (Array.isArray(invoice.items) ? invoice.items : []).some((item) => (
         normalizeName(item.name || item.product_name) === productName &&
         Number(item.qty || 0) === movementQuantity
@@ -252,7 +275,7 @@ export default function ProductionStockPage() {
     return relevantTransactions
       .map((transaction) => ({
         id: transaction.id,
-        date: transaction.movement_at || transaction.updated || transaction.created,
+        date: getStockTransactionDate(transaction),
         type: Number(transaction.quantity || 0) >= 0 ? 'إضافة' : 'سحب',
         title: transaction.title || 'حركة مخزن منتجات',
         quantity: roundQuantity(transaction.quantity || 0),
@@ -281,24 +304,21 @@ export default function ProductionStockPage() {
   const getProductHistory = (product) => {
     const allRows = getProductLedgerRows(product);
     return allRows.filter((item) => {
-      const itemDate = String(item.date || '').slice(0, 10);
+      const itemDate = getEgyptDateKey(item.date);
       return (!historyStartDate || itemDate >= historyStartDate) && (!historyEndDate || itemDate <= historyEndDate);
     });
   };
 
   const getProductHistorySummary = (product) => {
     const allRows = getProductLedgerRows(product);
-    const startDateMs = historyStartDate ? new Date(`${historyStartDate}T00:00:00`).getTime() : null;
-    const endDateMs = historyEndDate ? new Date(`${historyEndDate}T23:59:59`).getTime() : null;
-
     const filteredRows = allRows.filter((item) => {
-      const itemTime = getMovementTimestamp(item.date);
-      return (!startDateMs || itemTime >= startDateMs) && (!endDateMs || itemTime <= endDateMs);
+      const itemDate = getEgyptDateKey(item.date);
+      return (!historyStartDate || itemDate >= historyStartDate) && (!historyEndDate || itemDate <= historyEndDate);
     });
 
     const openingRows = allRows.filter((item) => {
-      const itemTime = getMovementTimestamp(item.date);
-      return startDateMs ? itemTime < startDateMs : false;
+      const itemDate = getEgyptDateKey(item.date);
+      return historyStartDate ? itemDate < historyStartDate : false;
     });
 
     const openingBalance = openingRows.length ? openingRows[openingRows.length - 1].balance : 0;
@@ -379,7 +399,7 @@ export default function ProductionStockPage() {
         source_type: 'stock_adjustment',
         source_id: product.id,
         product_stock_id: product.id,
-        movement_at: new Date().toISOString(),
+        movement_at: await getServerNowTimestamp(),
         balance_after: newStock,
       });
       return updatedProduct;
@@ -430,7 +450,7 @@ export default function ProductionStockPage() {
         source_type: 'stock_edit',
         source_id: product.id,
         product_stock_id: product.id,
-        movement_at: new Date().toISOString(),
+        movement_at: await getServerNowTimestamp(),
         balance_after: nextStock,
       });
       return updatedProduct;
@@ -457,7 +477,7 @@ export default function ProductionStockPage() {
         source_type: 'product_delete',
         source_id: product.id,
         product_stock_id: product.id,
-        movement_at: new Date().toISOString(),
+        movement_at: await getServerNowTimestamp(),
         balance_after: 0,
       });
       const deleted = await archiveAndDeleteRecord('products_stock', product.id, product.product_name, { allowNonAdmin: true });
@@ -503,8 +523,8 @@ export default function ProductionStockPage() {
           !record.product_stock_id && normalizeName(record.product_name) === normalizeName(product.product_name)
         ))
         .sort((first, second) => {
-          const firstDate = new Date(first.movement_at || first.updated || first.created || 0).getTime();
-          const secondDate = new Date(second.movement_at || second.updated || second.created || 0).getTime();
+          const firstDate = getMovementTimestamp(getStockTransactionDate(first));
+          const secondDate = getMovementTimestamp(getStockTransactionDate(second));
           return firstDate - secondDate || String(first.id).localeCompare(String(second.id));
         });
       let targetFound = false;

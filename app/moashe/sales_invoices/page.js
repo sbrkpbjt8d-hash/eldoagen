@@ -6,6 +6,7 @@ import { addQuantities, formatQuantity, roundQuantity } from '../../lib/quantity
 import { archiveAndDeleteRecord } from '../../lib/deleted-records';
 import { invalidateTreasuryReportQueries, syncTreasuryBalance } from '../../lib/treasury-balance';
 import { useReactToPrint } from 'react-to-print';
+import { getServerNowTimestamp } from '../../lib/date-time';
 const currentUserName = localStorage.getItem('userName') || 'مسؤول النظام';
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const getRecipeBagWeightKg = (recipe) => {
@@ -389,7 +390,7 @@ export default function SalesInvoicesPage() {
       source_type: movement.sourceType || 'sales_invoice',
       source_id: movement.sourceId || '',
       product_stock_id: stockRecord.id,
-      movement_at: new Date().toISOString(),
+      movement_at: await getServerNowTimestamp(),
       balance_after: nextStock,
     });
   };
