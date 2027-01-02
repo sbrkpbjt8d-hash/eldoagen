@@ -109,23 +109,9 @@ export default function ReportsPage() {
   const { data: salesInvoices = [] } = useQuery({ queryKey: ['report_sales'], queryFn: () => fetchRecords('sales_invoices') });
   const { data: purchaseInvoices = [] } = useQuery({ queryKey: ['report_purchases'], queryFn: () => fetchRecords('purchase_invoices') });
   const { data: expenses = [] } = useQuery({ queryKey: ['report_expenses'], queryFn: () => fetchRecords('expenses', { expand: 'category_id' }) });
-  const { data: clientTransactions = [] } = useQuery({
-    queryKey: ['report_client_transactions'],
-    queryFn: () => fetchRecords('client_transactions', {
-      requestKey: null,
-      filter: '(destination = "treasury" || destination = "خزنة" || destination = "كاش" || destination = "") && type != "opening_balance" && type != "opening"',
-    }),
-  });
   const { data: allClientTransactions = [] } = useQuery({
     queryKey: ['report_all_client_transactions'],
     queryFn: () => fetchRecords('client_transactions', { requestKey: null }),
-  });
-  const { data: supplierTransactions = [] } = useQuery({
-    queryKey: ['report_supplier_transactions'],
-    queryFn: () => fetchRecords('supplier_transactions', {
-      requestKey: null,
-      filter: '(destination = "treasury" || destination = "خزنة" || destination = "كاش" || destination = "") && type != "opening_balance" && type != "opening"',
-    }),
   });
   const { data: supplierLedgerTransactions = [] } = useQuery({
     queryKey: ['report_supplier_ledger_transactions'],
@@ -271,10 +257,12 @@ export default function ReportsPage() {
   const periodSales = salesInvoices.filter(inPeriod);
   const periodPurchases = purchaseInvoices.filter(inPeriod);
   const periodExpenses = expenses.filter(inPeriod);
-  const periodClientTransactions = clientTransactions.filter(inPeriod).filter(item => item.type === 'payment');
-  const periodSupplierTransactions = supplierTransactions
+  const periodClientTransactions = allClientTransactions
     .filter(inPeriod)
-    .filter(item => item.type === 'payment' && !isSupplierSettlement(item));
+    .filter(item => String(item.type || '').toLowerCase() === 'payment');
+  const periodSupplierTransactions = supplierLedgerTransactions
+    .filter(inPeriod)
+    .filter(item => String(item.type || '').toLowerCase() === 'payment' && !isSupplierSettlement(item));
   
   const salesTotal = periodSales.reduce((sum, item) => sum + Number(item.total_amount || 0), 0);
   const purchasesTotal = periodPurchases.reduce((sum, item) => sum + Number(item.total_amount || 0), 0);
@@ -377,6 +365,9 @@ export default function ReportsPage() {
     profit: product.hasCost ? product.sales - product.cost : null,
   })).sort((first, second) => second.quantity - first.quantity);
   const displayedSoldProducts = showAllSoldProducts ? soldProducts : soldProducts.slice(0, 5);
+  const totalProductsProfit = soldProducts.every(product => product.profit !== null)
+    ? soldProducts.reduce((sum, product) => sum + product.profit, 0)
+    : null;
   const totalSoldQuantity = periodSales.reduce((sum, invoice) => (
     sum + (invoice.items || []).reduce((invoiceSum, item) => invoiceSum + Number(item.qty || 0), 0)
   ), 0);
@@ -647,7 +638,7 @@ export default function ReportsPage() {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 gap-6">
         <section className="bg-white rounded-3xl shadow-xl border p-6">
           <h2 className="text-lg font-black border-b pb-3">💵 تحليل المبيعات والتحصيلات</h2>
           <div className="grid grid-cols-2 gap-3 mt-4">
@@ -656,42 +647,6 @@ export default function ReportsPage() {
             <div className="bg-cyan-50 p-4 rounded-2xl col-span-2"><p className="text-xs font-bold text-cyan-800">تحصيلات العملاء</p><p className="text-lg font-black text-cyan-700 mt-1">{money(collectionsTotal)}</p></div>
           </div>
           <p className="text-xs text-gray-500 mt-4">عدد الفواتير: <b>{periodSales.length}</b> | عدد التحصيلات: <b>{periodClientTransactions.length}</b></p>
-        </section>
-
-        <section className="bg-white rounded-3xl shadow-xl border p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-            <h2 className="text-lg font-black">🏆 أعلى 5 منتجات مبيعًا</h2>
-            <div className="flex flex-wrap items-center gap-3">
-              <p className="text-sm font-black text-blue-700">إجمالي الكمية المباعة: {totalSoldQuantity.toLocaleString('ar-EG')} طن</p>
-              {soldProducts.length > 5 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllSoldProducts(current => !current)}
-                  className="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 print:hidden"
-                >
-                  {showAllSoldProducts ? 'أعلى 5' : 'الكل'}
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="mt-3 space-y-2">
-            {displayedSoldProducts.length ? displayedSoldProducts.map((product, index) => (
-              <div key={product.name} className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 p-3 rounded-xl text-xs">
-                <span className="font-bold">{index + 1}. {product.name}</span>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <span className="font-black text-blue-700">الكمية: {product.quantity.toLocaleString('ar-EG')} طن</span>
-                  <span className={`font-black ${product.profit == null ? 'text-gray-500' : product.profit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-                    الربح: {product.profit == null ? 'التكلفة غير مسجلة' : money(product.profit)}
-                  </span>
-                </div>
-                {product.hasRecipeCost && (
-                  <p className="w-full text-[10px] text-gray-500">
-                    صافي البيع: {money(product.sales)} | التكلفة: {money(product.cost)}
-                  </p>
-                )}
-              </div>
-            )) : <p className="text-xs text-gray-400 py-5 text-center">لا توجد مبيعات في الفترة.</p>}
-          </div>
         </section>
       </div>
 
@@ -806,6 +761,50 @@ export default function ReportsPage() {
               {!productRows.length && <tr><td colSpan="4" className="p-6 text-center text-gray-400">لا توجد منتجات في المخزن.</td></tr>}
             </tbody>
           </table>
+        </div>
+      </section>
+
+      <section className="w-full lg:w-[95%] lg:mx-auto bg-white rounded-3xl shadow-xl border p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
+          <h2 className="text-lg font-black">🏆 أعلى 5 منتجات مبيعًا</h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-sm font-black text-blue-700">إجمالي الكمية المباعة: {totalSoldQuantity.toLocaleString('ar-EG')} طن</p>
+            <p className={`text-sm font-black ${totalProductsProfit == null ? 'text-gray-500' : totalProductsProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+              إجمالي الربح: {totalProductsProfit == null ? 'التكلفة غير مكتملة' : money(totalProductsProfit)}
+            </p>
+            {soldProducts.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllSoldProducts(current => !current)}
+                className="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-700 hover:bg-blue-100 print:hidden"
+              >
+                {showAllSoldProducts ? 'أعلى 5' : 'الكل'}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="mt-3 space-y-2">
+          {displayedSoldProducts.length ? displayedSoldProducts.map((product, index) => {
+            const profitMargin = product.profit !== null && product.sales > 0
+              ? product.profit / product.sales * 100
+              : null;
+
+            return (
+              <div key={product.name} className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 p-3 rounded-xl text-xs">
+                <span className="font-bold">{index + 1}. {product.name}</span>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                  <span className="font-black text-blue-700">الكمية: {product.quantity.toLocaleString('ar-EG')} طن</span>
+                  <span className="font-black text-indigo-700">إجمالي المبيعات: {money(product.sales)}</span>
+                  <span className={`font-black ${product.profit == null ? 'text-gray-500' : product.profit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                    الربح: {product.profit == null ? 'التكلفة غير مسجلة' : money(product.profit)}
+                  </span>
+                  <span className={`font-black ${profitMargin == null ? 'text-gray-500' : profitMargin >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                    نسبة الربح: {profitMargin == null ? 'غير متاحة' : `${profitMargin.toLocaleString('ar-EG', { maximumFractionDigits: 2 })}%`}
+                  </span>
+                </div>
+              </div>
+            );
+          }) : <p className="text-xs text-gray-400 py-5 text-center">لا توجد مبيعات في الفترة.</p>}
         </div>
       </section>
     </div>
